@@ -1,0 +1,846 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\newcommand{\note}[1]{\textcolor{blue}{#1}}
+
+\begin{document}
+
+\title{PhysCoT-3D: Physics-Grounded Latent Reasoning for\\
+Encoder-Free Continuous 3D Large Language Models}
+
+\author{
+\IEEEauthorblockN{Alvin Francis}
+\IEEEauthorblockA{
+Department of Computer Applications (MSC)\\
+CHRIST (Deemed to be University)\\
+alvin.francis@msam.christuniversity.in}
+}
+
+\maketitle
+
+\begin{abstract}
+Large language models (LLMs) are increasingly used as general-purpose reasoning
+engines, yet connecting them to continuous physical quantities such as
+position, velocity, and time remains an open problem. Recent work has shown
+that a pretrained 3D encoder is not strictly necessary for 3D-language
+modeling: ENEL and Fase3D demonstrate that an LLM can assume the role of a 3D
+encoder for \emph{static} point clouds, while LLaVA-4D, 4DPC2hat, and several
+motion-language models extend LLMs to \emph{dynamic} spatio-temporal data.
+None of these systems, however, expose an explicit, supervised latent
+representation of physical state (geometry, kinematics, and temporal
+relations) as an intermediate reasoning substrate, and none study adaptive
+computation or invariance jointly under a single encoder-free continuous-coordinate
+interface. We propose PhysCoT-3D, a research framework in which raw
+\((x,y,z,t)\) trajectories are mapped by a lightweight Kinematic Tokenizer
+into structured inputs, passed through a trainable \emph{Latent Physical
+Scratchpad} (LPS) that separates geometric, kinematic, temporal, relational,
+and state information before semantic decoding by a frozen or
+parameter-efficiently tuned LLM, and checked by a deterministic-then-learned
+Physical Consistency Verifier. Training combines task loss with geometric,
+kinematic, latent-reasoning, SE(3)-invariance, and verification objectives.
+We further propose an adaptive reasoning mechanism that allocates a variable
+number of latent refinement steps per query, and an agentic experimentation
+protocol that stages every architectural claim behind a falsifiable ablation.
+This paper reports the complete research design, architecture,
+training curriculum, benchmark protocol, and agentic implementation plan;
+\textbf{no empirical results are claimed}. All quantitative figures given are
+target criteria for a subsequent experimental study, and every design
+decision is stated as a testable hypothesis to be confirmed or rejected by
+that study.
+\end{abstract}
+
+\begin{IEEEkeywords}
+large language models, encoder-free 3D understanding, physical reasoning,
+latent chain-of-thought, kinematic tokenization, SE(3) invariance, adaptive
+computation, agentic research systems
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+\subsection{Background}
+Multimodal large language models (LMMs) are being pushed beyond text and
+images toward continuous physical modalities such as 3D point clouds, human
+motion, and object trajectories. 3D-LLM first injected 3D scene information
+into an LLM through a multimodal architecture \cite{3dllm}, and PointLLM
+followed with a dedicated point-cloud encoder feeding an LLM directly
+\cite{pointllm}. The field has since moved toward removing the pretrained 3D
+backbone altogether: ENEL shows that an LLM can learn to perform the role of
+a 3D encoder through LLM-embedded semantic encoding and hierarchical geometry
+aggregation \cite{enel}, and Fase3D achieves an efficient encoder-free
+alternative using structured tokenization, Fourier-based context modeling,
+and LoRA adaptation \cite{fase3d}. In parallel, dynamic and motion-centric
+LMMs have matured rapidly: LLaVA-4D adds time to 3D positional embeddings for
+4D scene understanding \cite{llava4d}; 4DPC2hat targets dynamic point-cloud
+understanding with failure-aware bootstrapping \cite{pc4d}; MotionLLM,
+MG-MotionLLM, and SUGAR study human-motion and skeleton-language modeling
+\cite{motionllm,mgmotionllm,sugar}; AutoTraces and MolmoMotion tokenize and
+forecast 3D trajectories with LLMs \cite{autotraces,molmomotion};
+GeoMotionGPT aligns motion-token geometry with LLM embedding geometry
+\cite{geomotiongpt}; and MASS injects motion-aware spatio-temporal grounding
+into physics reasoning for vision-language models \cite{mass}.
+
+\subsection{Problem Statement}
+Individually, these works establish that (i) encoder-free 3D-language
+modeling is viable for static scenes, and (ii) dynamic, temporal, and
+motion-aware LMMs are an active and increasingly crowded area. What remains
+unresolved is narrower and more mechanistic: existing encoder-free systems
+target static point clouds \cite{enel,fase3d}; existing dynamic systems
+depend on visual features, motion encoders, discrete motion tokens, or
+external trajectory-forecasting modules \cite{llava4d,pc4d,motionllm,mgmotionllm,autotraces,molmomotion};
+geometry-aware alignment work establishes that embedding geometry matters but
+does not supply a general mechanism for \emph{internal} physical reasoning
+\cite{geomotiongpt}; and physics-aware VLMs operate through visual inputs and
+external grounding components rather than a direct coordinate interface
+\cite{mass}. No prior system asks whether a pretrained LLM, given only
+continuous coordinate streams and no modality-specific 3D backbone, can be
+trained to reason through an explicit, supervised latent physical state
+before producing a semantic answer, while remaining invariant to
+rigid coordinate transforms and adapting its computation to task difficulty.
+
+\subsection{Aim and Objectives}
+The aim of this work is to design and specify, for subsequent empirical
+study, an encoder-free LLM architecture that performs continuous 3D physical
+reasoning through an explicit latent physical scratchpad, physics-aware
+training objectives, and adaptive reasoning depth, while remaining
+practically deployable on a single research-grade GPU. The concrete
+objectives are to: (1) build a direct coordinate-to-LLM interface requiring
+no pretrained 3D or vision encoder; (2) design a Kinematic Tokenizer
+exposing position, velocity, acceleration, time, and local relations; (3)
+introduce a Latent Physical Scratchpad (LPS) with dedicated geometry,
+kinematics, temporal, relational, and state slots; (4) define a composite
+objective jointly optimizing task accuracy, geometric consistency, kinematic
+consistency, latent-reasoning supervision, and SE(3) invariance; (5)
+investigate adaptive allocation of latent reasoning steps by task
+difficulty; (6) add a physical consistency verifier that flags
+trajectory-contradicting answers; (7) compare architecture variants through
+staged, falsifiable ablations rather than committing to one design a priori;
+and (8) evaluate the resulting accuracy--robustness--efficiency trade-off
+against encoder-based and encoder-free baselines.
+
+\subsection{Research Questions and Hypotheses}
+We pose six research questions (RQ1--RQ6) and six matching hypotheses
+(H1--H6), summarized in Table~\ref{tab:rqh}. Every hypothesis is
+falsifiable: each maps to a specific ablation in Section~\ref{sec:ablation}
+and must be confirmed or rejected by measured evidence, not asserted.
+
+\begin{table}[t]
+\centering
+\caption{Research Questions and Corresponding Hypotheses}
+\label{tab:rqh}
+\begin{tabular}{p{0.46\linewidth}p{0.46\linewidth}}
+\toprule
+\textbf{Research Question} & \textbf{Hypothesis} \\
+\midrule
+RQ1: Can an LLM reason over continuous 3D coordinates without a pretrained spatial encoder? & H1: A coordinate tokenizer plus LLM is competitive without a pretrained 3D encoder. \\
+RQ2: Does an explicit latent physical scratchpad beat direct coordinate projection? & H2: Explicit physical intermediates outperform direct projection on fine-grained spatial/kinematic tasks. \\
+RQ3: Does supervising latent physical states improve generalization? & H3: Geometry/kinematic consistency losses improve robustness under perturbation and corruption. \\
+RQ4: Can adaptive reasoning help hard queries without taxing easy ones? & H4: SE(3)-consistency training improves invariance without degrading semantic performance. \\
+RQ5: Can a verifier reduce spatial/motion hallucination? & H5: Adaptive reasoning yields a better accuracy-vs-compute frontier than fixed depth. \\
+RQ6: What is the accuracy--latency--parameter trade-off vs. prior work? & H6: A separate verification signal reduces physically unsupported answers. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Significance}
+Theoretically, the study tests whether an LLM's latent computation can be
+deliberately structured around physical variables rather than left to
+implicit discovery from text-token supervision alone. Practically, if a
+frozen or mostly-frozen LLM can reason over coordinates through a small
+trainable interface, the memory and compute barrier for spatially grounded
+AI could be lowered enough for single-GPU or edge deployment. The work also
+contributes an evaluation protocol that separates semantic accuracy from
+physical consistency -- a distinction we argue is necessary for trustworthy
+physical-language reasoning and is largely absent from prior 3D-LMM
+evaluation practice.
+
+\section{Related Work and Research Gap}
+
+\subsection{Establishing Spatial and Point-Cloud Grounding}
+3D-LLM connects a language model to 3D scenes through a multimodal
+architecture that grounds language in 3D environments \cite{3dllm}.
+PointLLM moves closer to native point-cloud understanding but retains a
+dedicated point-cloud encoder feeding the LLM \cite{pointllm}. Both papers
+establish the problem setting but neither removes the modality-specific
+encoder nor addresses continuous dynamic trajectories.
+
+\subsection{Encoder-Free 3D-LMMs}
+ENEL is the most directly relevant predecessor: it removes the pretrained 3D
+encoder and lets the LLM assume the encoding role via LLM-embedded semantic
+encoding, a hybrid semantic loss during pretraining, and hierarchical
+geometry aggregation during instruction tuning \cite{enel}. As an ICLR 2026
+paper, ENEL must be treated as a direct state-of-the-art baseline rather
+than a superseded predecessor, which means ``encoder-free 3D LMM'' by itself
+is no longer a viable novelty claim. Fase3D further shows that encoder-free
+design can be optimized for efficiency using structured superpoint
+tokenization, space-filling-curve serialization, FFT-based global context
+modeling, and Fourier-augmented LoRA adapters \cite{fase3d}, which similarly
+weakens any claim resting purely on parameter or compute reduction. These
+two papers jointly imply that PhysCoT-3D's contribution must concern
+\emph{dynamic} continuous coordinates, \emph{latent physical reasoning},
+\emph{physical-state supervision}, \emph{invariance}, and/or
+\emph{verification} -- not the mere absence of an encoder.
+
+\subsection{Dynamic and Temporal 3D-LMMs}
+LLaVA-4D introduces dynamic-aware 4D coordinate embeddings by combining 3D
+position with time and aligning spatio-temporal visual features with
+language \cite{llava4d}, establishing that time-aware spatial embeddings
+help but not that latent physical reasoning is required beyond positional
+encoding. 4DPC2hat targets dynamic point-cloud understanding directly, with
+a large cross-modal dataset, a temporal reasoning architecture, and
+failure-aware bootstrapping \cite{pc4d}; its existence means the broad
+dynamic-point-cloud-plus-LLM problem is already active, motivating a more
+precisely scoped continuous-coordinate formulation here.
+
+\subsection{Motion- and Trajectory-Language Models}
+MotionLLM \cite{motionllm} and MG-MotionLLM \cite{mgmotionllm} couple human
+motion (and video) with language for behavior understanding, captioning, and
+fine-grained editing; SUGAR studies skeleton representations for action
+recognition with a Temporal Query Projection for long sequences
+\cite{sugar}. AutoTraces introduces autoregressive trajectory tokenization
+and forecasting via multimodal LLMs \cite{autotraces}, and MolmoMotion
+forecasts 3D point trajectories from visual history, 3D query points, and
+language instructions with a large trajectory corpus and benchmark
+\cite{molmomotion}. Collectively these establish motion-language modeling
+and trajectory forecasting as mature enough subfields that PhysCoT-3D must
+compare against strong motion and trajectory baselines rather than treating
+the space as empty.
+
+\subsection{Geometry Alignment and Physics-Aware Grounding}
+GeoMotionGPT argues, with reported gains, that motion-token geometry should
+be explicitly aligned with LLM embedding geometry via orthogonality-based
+constraints \cite{geomotiongpt}, directly motivating our decision to treat
+the relationship between physical representation geometry and LLM
+representation geometry as a first-class design axis -- while our latent
+physical scratchpad is distinguished from GeoMotionGPT's discrete-token
+alignment by supervising continuous, multi-slot intermediate states rather
+than aligning a single motion-token embedding space. MASS introduces
+motion-aware spatio-temporal grounding for physics reasoning in VLMs,
+including 3D motion vectors, temporal profiles, and a dedicated benchmark
+\cite{mass}, showing that structured physical signals help physics reasoning
+but doing so through external visual grounding and tracking rather than a
+direct, encoder-free coordinate interface.
+
+\subsection{Research Gap Matrix}
+Table~\ref{tab:gap} summarizes the positioning of PhysCoT-3D against the
+twelve most relevant prior systems along seven axes. No prior system
+combines dynamic continuous coordinates, an encoder-free interface, explicit
+geometric \emph{and} kinematic latent structure, LLM-internal latent
+reasoning, and adaptive computation.
+
+\begin{table*}[t]
+\centering
+\caption{Research Gap Matrix}
+\label{tab:gap}
+\small
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Work} & \textbf{Static 3D} & \textbf{Dynamic 3D} & \textbf{Encoder-free} & \textbf{Continuous coords} & \textbf{Explicit physics} & \textbf{LLM latent reasoning} & \textbf{Adaptive reasoning} \\
+\midrule
+3D-LLM \cite{3dllm}          & Yes & Limited & No  & No                  & Limited              & No      & No \\
+PointLLM \cite{pointllm}     & Yes & No      & No  & Point cloud         & No                   & No      & No \\
+ENEL \cite{enel}              & Yes & No      & Yes & Point-cloud tokens  & Geometry             & Partial & No \\
+Fase3D \cite{fase3d}          & Yes & Limited & Yes & Point-cloud tokens  & Geometry/efficiency  & Partial & No \\
+LLaVA-4D \cite{llava4d}       & Yes & Yes     & No  & 4D visual embedding & Spatio-temporal prompts & No   & No \\
+4DPC2hat \cite{pc4d}          & Yes & Yes     & No  & Point-cloud seqs.   & Temporal reasoning   & Partial & No \\
+MotionLLM \cite{motionllm}    & Motion & Yes  & No  & Motion sequence     & Motion semantics     & No      & No \\
+MG-MotionLLM \cite{mgmotionllm} & Motion & Yes & No & Motion tokens      & Multi-granularity    & No      & No \\
+AutoTraces \cite{autotraces}  & Trajectory & Yes & No & Trajectory tokens & Spatio-temporal      & CoT text & No \\
+MolmoMotion \cite{molmomotion}& Trajectory & Yes & No & 3D points        & Motion forecasting   & No      & No \\
+GeoMotionGPT \cite{geomotiongpt} & Motion & Yes & No & Motion tokens    & Embedding geometry   & No      & No \\
+MASS \cite{mass}              & Physics & Yes  & No  & 3D motion features & Explicit physics     & No      & No \\
+\textbf{PhysCoT-3D (proposed)} & \textbf{Yes} & \textbf{Yes} & \textbf{Yes} & \textbf{Continuous coordinates} & \textbf{Geometry + kinematics} & \textbf{Yes} & \textbf{Yes} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Refined Research Gap}
+The defensible gap is not the absence of encoder-free 3D-LMMs or dynamic
+spatial LMMs -- both now exist. The gap is the lack of a unified,
+experimentally controlled framework testing whether a frozen or
+mostly-frozen LLM can perform continuous 3D physical reasoning by routing
+through explicit latent physical states, under consistency supervision and
+adaptive computation, with no pretrained spatial encoder. The novelty
+therefore lives at the intersection of representation, reasoning, training
+objective, invariance, and efficient inference, not in any one axis alone.
+
+\section{Proposed Framework: PhysCoT-3D}
+\label{sec:framework}
+
+\subsection{Core Idea}
+PhysCoT-3D treats continuous 3D coordinates as a first-class reasoning
+modality. Rather than projecting coordinates directly into language
+embeddings and relying on the LLM to implicitly infer geometry and motion,
+the architecture inserts a small, trainable latent physical scratchpad
+between numerical input and semantic reasoning. For position $P_t \in
+\mathbb{R}^3$ at time $t$, first- and second-order kinematic differences are
+\begin{equation}
+V_t = P_t - P_{t-1}, \qquad A_t = V_t - V_{t-1}.
+\label{eq:kin}
+\end{equation}
+
+\subsection{High-Level Architecture}
+The reference pipeline (described textually here since no visual assets are
+generated at the specification stage) consists of: (i)
+an input of continuous 3D coordinates $P \in \mathbb{R}^{T \times N \times
+3}$, optionally with landmark identity, timestamps, and a task instruction;
+(ii) a \emph{Kinematic Tokenizer} mapping position, velocity, acceleration,
+topology, and temporal position into compact tokens; (iii) a \emph{Latent
+Physical Scratchpad} (LPS) of fixed or adaptive latent slots for geometry,
+motion, temporal relations, and physical state; (iv) a frozen or
+parameter-efficiently tuned LLM performing cross-step reasoning and answer
+generation; (v) a \emph{Physical Verifier} scoring consistency between
+generated claims and the observed/predicted trajectory; and (vi) an
+optional trajectory decoder for generative tasks.
+
+\subsection{Kinematic Tokenizer}
+The tokenizer is deliberately not a bare linear layer over $(x,y,z)$. Its
+input is a structured feature tuple of position, first and second
+differences, time, local relations, and identity:
+\begin{equation}
+h_t = f_\theta\big([P_t,\, \Delta P_t,\, \Delta^2 P_t,\, t_t,\, R_t,\, I_t]\big),
+\label{eq:tok}
+\end{equation}
+where $R_t$ contains distances or angles to a small set of local neighbors
+rather than an all-pairs relation set, which keeps the tokenizer from
+becoming a hidden heavy encoder and preserves the encoder-free claim. Two
+tokenizer variants are specified for controlled comparison: a minimal MLP
+tokenizer (fair low-compute baseline) and a gated relational tokenizer
+(candidate final method).
+
+\subsection{Latent Physical Scratchpad (LPS)}
+The LPS is a set of trainable latent vectors injected into selected
+transformer layers, with slots \textsc{Geom}, \textsc{Kin}, \textsc{Temp},
+\textsc{Rel}, and \textsc{State}. Slot count is treated as a hyperparameter
+and swept over $\{1,2,4,8,16\}$ (Section~\ref{sec:ablation}). The central
+hypothesis (H2) is that explicitly allocating representational capacity to
+physical-state variables eases reasoning relative to forcing the LLM to
+discover an equivalent decomposition implicitly. Implementation candidates
+are soft-prompt-style latent vectors or a Perceiver-style latent bottleneck;
+either must remain lightweight and must not become a conventional 3D
+encoder in disguise.
+
+\subsection{Latent Physical Chain-of-Thought}
+The LPS is trained to capture intermediate physical reasoning without
+necessarily being exposed as natural-language chain-of-thought. For a query
+such as ``did the hand accelerate before approaching the head?'', the
+intended latent computation determines relative position, derives a
+velocity trend, derives an acceleration trend, determines temporal order,
+and only then supports a language answer. Supervision targets structured
+physical variables or soft targets derived from ground-truth trajectories,
+not free-text rationales.
+
+\subsection{Adaptive Physical Reasoning}
+A fixed number of latent refinement steps risks wasting compute on easy
+queries. The adaptive variant predicts a reasoning budget from the query
+and initial physical features:
+\begin{equation}
+r = \mathrm{clip}\big(g_\theta(q, Z_0),\, 1,\, R_{\max}\big),
+\label{eq:budget}
+\end{equation}
+with an initial discrete budget space $\{1,2,4,6\}$ refinement steps. A
+learned halting loss is deferred until the fixed-budget system is stable,
+per the staged implementation plan (Section~\ref{sec:agentic}).
+
+\subsection{Physical Consistency Verifier}
+The verifier evaluates whether a generated answer or predicted trajectory
+is supported by the observed physical sequence. It is staged in two forms:
+first a deterministic rules module checking distance, direction, ordering,
+velocity, and acceleration claims; then a learned verifier head trained on
+positive examples and corrupted negatives. Staging a deterministic verifier
+first enables a hallucination audit that does not itself depend on another
+generative LLM as judge.
+
+\subsection{SE(3) Invariance}
+For tasks that are intrinsically frame-invariant, predictions should be
+unchanged under a rigid transform $P'_t = R P_t + b$. Training uses
+transformed copies of the same sequence and minimizes representation or
+output inconsistency:
+\begin{equation}
+\mathcal{L}_{\mathrm{inv}} = D\big(f(P),\, f(RP + b)\big).
+\label{eq:inv}
+\end{equation}
+This objective is applied conditionally: task metadata explicitly marks
+each question as frame-invariant, frame-aware, or frame-dependent, since
+naively applying Eq.~\eqref{eq:inv} to frame-dependent tasks (e.g.,
+absolute-position questions) would be incorrect by construction.
+
+\subsection{Composite Training Objective}
+\begin{equation}
+\mathcal{L}_{\mathrm{total}} = \mathcal{L}_{\mathrm{task}}
++ \lambda_g \mathcal{L}_{\mathrm{geom}}
++ \lambda_k \mathcal{L}_{\mathrm{kin}}
++ \lambda_r \mathcal{L}_{\mathrm{reason}}
++ \lambda_i \mathcal{L}_{\mathrm{inv}}
++ \lambda_v \mathcal{L}_{\mathrm{verify}}.
+\label{eq:total}
+\end{equation}
+$\mathcal{L}_{\mathrm{task}}$ is the primary task loss (e.g., answer
+cross-entropy or forecasting error); $\mathcal{L}_{\mathrm{geom}}$ and
+$\mathcal{L}_{\mathrm{kin}}$ measure structural and velocity/acceleration
+consistency; $\mathcal{L}_{\mathrm{reason}}$ supervises physical latent
+states; $\mathcal{L}_{\mathrm{inv}}$ enforces conditional SE(3) invariance;
+$\mathcal{L}_{\mathrm{verify}}$ rewards agreement between model claims and
+trajectory-derived evidence. All $\lambda$ weights are hyperparameters to be
+tuned on validation data and reported, not fixed a priori.
+
+\section{Methodological Ablation Tree}
+\label{sec:methods}
+Rather than committing to one architecture, the plan stages ten methods
+(A--J) as a hypothesis tree, each tested in isolation before merging.
+Method~A (direct continuous projection: XYZ + time through a minimal MLP as
+soft LLM tokens) is the smallest possible encoder-free baseline and a
+sanity check, not a candidate final contribution unless later modules
+unexpectedly fail to add value. Method~B adds geometric features (pairwise
+distances, angles, topology identifiers) without latent reasoning. Method~C
+adds kinematic derivatives (velocity, acceleration, optionally jerk).
+Method~D introduces the full LPS (Section~\ref{sec:framework}), comparing
+one-layer against multi-layer injection and fixed against learned slots.
+Method~E arranges LPS levels hierarchically (geometry~$\rightarrow$
+kinematics~$\rightarrow$ temporal relation~$\rightarrow$ semantics) and is
+preferred if D succeeds, since it yields a clearer mechanistic story.
+Method~F evaluates fixed- versus adaptive-budget reasoning depth, scored on
+accuracy per millisecond and accuracy per latent step, not accuracy alone.
+Method~G adds the verifier and an optional one-pass self-correction loop,
+compared against a one-pass model. Method~H trains on counterfactually
+corrupted trajectories (jumps, impossible bone lengths, sign-flipped
+acceleration, time reversal, frame transforms) to test discrimination of
+valid versus invalid physics. Method~I multi-tasks across spatial QA,
+temporal ordering, kinematic classification, motion captioning, next-state
+prediction, trajectory forecasting, and anomaly detection to test whether
+tasks reinforce a shared physical latent representation. Method~J adds a
+retrieval-augmented physical memory bank for long trajectories, introduced
+only after the base model is stable, to test whether explicit memory aids
+long-horizon reasoning without a larger context window.
+
+\section{Data and Benchmark Strategy}
+
+\subsection{Primary and Secondary Domains}
+The primary domain is 3D human skeletal or hand-landmark sequences, $P \in
+\mathbb{R}^{T \times J \times 3}$ for $J$ joints, chosen because it supplies
+explicit topology, joint identity, temporal structure, and interpretable
+kinematic quantities, making geometric and kinematic losses directly
+measurable. Controlled missing-data masks are supported to test robustness.
+A secondary domain of object- and point-level trajectories (referencing
+MolmoMotion and PointMotionBench conventions \cite{molmomotion}) prevents
+overfitting to human-skeleton topology.
+
+\subsection{Synthetic Physics Benchmark}
+A synthetic generator produces trajectories with controlled motion
+primitives -- constant velocity, acceleration, deceleration, circular
+motion, piecewise motion, approach, retreat, collision-like events, and
+physically impossible trajectories -- each with exact ground-truth position,
+velocity, acceleration, relation, and temporal-event labels, used for
+mechanistic tests rather than as a substitute for real-world evaluation.
+
+\subsection{Benchmark Task Families}
+Table~\ref{tab:tasks} lists the ten task families spanning spatial,
+temporal, kinematic, relational, semantic, forecasting, anomaly-detection,
+counterfactual, frame-robustness, and hallucination-detection evaluation.
+
+\begin{table}[t]
+\centering
+\caption{Benchmark Task Families}
+\label{tab:tasks}
+\small
+\begin{tabular}{p{0.24\linewidth}p{0.44\linewidth}p{0.22\linewidth}}
+\toprule
+\textbf{Family} & \textbf{Example Query} & \textbf{Primary Metric} \\
+\midrule
+Spatial & Which joint is closer to the head? & Accuracy / dist. error \\
+Temporal & Did the hand move up before turning left? & Accuracy \\
+Kinematic & Did acceleration increase during the interval? & Accuracy / MAE \\
+Relational & Did the hand approach the face? & Accuracy / signed dist. \\
+Semantic & Describe the gesture. & LLM judge + human agreement \\
+Forecasting & Predict the next $K$ positions. & ADE / FDE / NDE \\
+Anomaly & Is this trajectory physically plausible? & AUROC / F1 \\
+Counterfactual & What changes if the motion is rotated? & Consistency score \\
+Frame robustness & Does the answer survive translation/rotation? & Invariant accuracy \\
+Hallucination & Does the answer agree with physical evidence? & Contradiction rate \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Split Discipline}
+Splits enforce: no subject-identity leakage; no motion-template leakage for
+unseen-action generalization tests; separate coordinate frames across
+evaluation subsets to test invariance; at least one adversarial test set of
+physically invalid but semantically plausible trajectories; and one
+held-out benchmark never touched during hyperparameter search.
+
+\section{Baselines and Comparative Protocol}
+
+\subsection{Baselines}
+Required baselines span two non-LLM controls (an MLP+LLM minimal interface
+and a strong non-LLM transformer trajectory model) and the eleven most
+relevant published systems: PointLLM \cite{pointllm}, ENEL \cite{enel},
+Fase3D \cite{fase3d}, LLaVA-4D \cite{llava4d}, 4DPC2hat \cite{pc4d},
+MotionLLM \cite{motionllm}, MG-MotionLLM \cite{mgmotionllm}, AutoTraces
+\cite{autotraces}, MolmoMotion \cite{molmomotion}, GeoMotionGPT
+\cite{geomotiongpt}, and MASS \cite{mass}, each included for a specific
+comparison axis (3D reasoning, static/3D reasoning, efficiency, 4D
+reasoning, dynamic reasoning, motion semantics, granularity, forecasting,
+3D forecasting, geometry reasoning, and physics QA, respectively).
+
+\subsection{Fairness Rules}
+Comparisons use comparable backbone size where practical, or otherwise
+report model scale prominently; total, trainable, and inference-time-active
+parameters are reported separately; the same input information and forecast
+horizon are used across compared systems; a model using ground-truth
+tracked coordinates is never compared against a baseline performing
+perception without noting the distinction; and representation quality is
+reported separately from downstream language-generation quality.
+
+\section{Evaluation Metrics}
+Semantic evaluation uses task accuracy, macro-F1 for imbalanced classes,
+exact/soft match for structured answers, and a human- or
+independent-LLM-judge protocol for free-form description, calibrated
+against a manually annotated subset. Spatial and kinematic evaluation uses
+\begin{equation}
+\mathrm{ADE} = \frac{1}{T}\sum_{t=1}^{T} \lVert P_t - \hat{P}_t \rVert_2,
+\qquad
+\mathrm{FDE} = \lVert P_T - \hat{P}_T \rVert_2,
+\label{eq:adefde}
+\end{equation}
+alongside velocity MAE, acceleration MAE, bone-length violation rate,
+temporal-order accuracy, and physically invalid prediction rate. Efficiency
+metrics are end-to-end latency (ms/sample, ms/frame), throughput
+(samples/s), peak GPU memory, total and trainable parameters, FLOPs where
+available, and an energy proxy where tooling permits. Physical consistency
+metrics are a geometric consistency score, a kinematic consistency score,
+the SE(3) invariance gap (accuracy delta before/after transformation), the
+contradiction rate between language output and deterministic physical
+evidence, and the counterfactual consistency rate.
+
+\section{Ablation and Experimental Matrix}
+\label{sec:ablation}
+Table~\ref{tab:ablation} lists the nine core ablations, each isolating one
+architectural or training decision. Required sensitivity sweeps are: LPS
+slot count $\{1,2,4,8,16\}$; reasoning depth $\{1,2,4,6\}$; temporal window
+length; landmark count/point density; noise level and missing-coordinate
+rate; trainable-parameter fraction; and multiple open-source LLM backbones,
+to test whether observed effects are backbone-specific.
+
+\begin{table}[t]
+\centering
+\caption{Core Ablation Matrix}
+\label{tab:ablation}
+\small
+\begin{tabular}{p{0.2\linewidth}p{0.16\linewidth}p{0.18\linewidth}p{0.28\linewidth}}
+\toprule
+\textbf{Ablation} & \textbf{Variant 1} & \textbf{Variant 2} & \textbf{Tests} \\
+\midrule
+Tokenizer & XYZ only & XYZ+kinematics & Input representation \\
+Scratchpad & None & LPS & Latent physical reasoning \\
+Hierarchy & Flat LPS & Geom$\to$Kin$\to$Temp & Reasoning structure \\
+Reasoning depth & Fixed & Adaptive & Compute allocation \\
+Loss & Task only & Task+physics & Physics supervision \\
+Invariant training & Off & On & Frame robustness \\
+Verifier & None & Verifier+correction & Hallucination control \\
+Training strategy & Frozen LLM & LoRA/partial & Adaptation cost \\
+Context handling & Full sequence & Compressed memory & Long-horizon scaling \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Strategy for Improving Over Existing Results}
+The evaluation deliberately reports a Pareto frontier across accuracy,
+physical consistency, trainable parameters, and latency rather than
+optimizing task accuracy alone, since a smaller but slightly-less-accurate
+model, or a model improving both accuracy and consistency at fixed compute,
+can each constitute the strongest practical result. The study specifically
+targets known failure modes of prior systems: static-to-dynamic transfer
+(train on common primitives, test on unseen temporal combinations);
+coordinate-frame shift; long-horizon reasoning beyond the training window;
+missing or noisy coordinates (sensor dropout and jitter); physically
+impossible sequences; and fine-grained sub-interval or body-part questions
+rather than only whole-sequence labels. Sample-efficiency is assessed via
+learning curves at 10/25/50/75/100\% of training data, with claims based on
+area-under-the-learning-curve rather than a single point, testing whether
+physics supervision reduces the labeled-language-data requirement for a
+given accuracy level. Generalization is assessed across subjects, motion
+classes, coordinate frames, sequence lengths, and noise conditions, valuing
+performance retention under distribution shift over in-distribution
+accuracy alone. Controlled counterfactual pairs (velocity-sign flip,
+coordinate rotation, time reversal, time stretch, displacement offset,
+bone-length violation) enable causal-style tests of whether the model uses
+the intended physical signal rather than a spurious correlate.
+
+\section{Agentic Research and Implementation System}
+\label{sec:agentic}
+The plan specifies execution by an agentic system rather than a single
+long-running coding session. Eight agent roles are defined --- Research
+Scout, Architect, Data Engineer, Trainer, Evaluator, Critic, Research
+Manager, and Publication Agent --- each with an explicit stop/approval rule
+(e.g., the Critic can block a claim when evidence is insufficient; the
+Architect cannot merge a module without an ablation plan; the Publication
+Agent cannot invent missing results). The experiment loop is: observe
+(read literature ledger, experiment registry, recent failures, available
+compute) $\rightarrow$ form one falsifiable hypothesis with one expected
+observation $\rightarrow$ plan the smallest discriminating experiment
+$\rightarrow$ implement on a versioned branch without modifying the locked
+baseline $\rightarrow$ train with fixed seeds and resource accounting
+$\rightarrow$ evaluate with the standard metric suite plus adversarial
+tests $\rightarrow$ critique against baseline, confidence intervals, and
+failure cases $\rightarrow$ decide (merge/iterate/deprioritize/reject)
+$\rightarrow$ archive config, logs, checkpoints, plots, metrics, and a
+one-paragraph conclusion. Guardrails prohibit overwriting the best-known
+baseline checkpoint, redefining train/validation/test splits after
+observing test results, reporting a target as an achieved result, or citing
+unverified sources; every performance claim must reference a specific
+experiment ID and stored metric artifact, and compared methods must be
+verified to use matched input information and evaluation protocol.
+
+\section{Implementation Plan}
+
+\subsection{Software Stack and Repository Layout}
+The recommended stack is Python 3.11+, PyTorch, Hugging Face Transformers,
+PEFT/LoRA, and Accelerate; NumPy/Pandas/SciPy for data and deterministic
+geometry; Weights\,\&\,Biases or MLflow for tracking; Git plus DVC or
+immutable manifests for data versioning. The backbone LLM is selected by
+the implementing agent after checking memory budget, license, tokenizer
+behavior, and hardware compatibility; a 3B--7B instruction-tuned decoder is
+the recommended initial scale for single-GPU research. A minimal
+directory layout separates \texttt{configs/}, \texttt{data/\{raw,processed,synthetic\}/},
+\texttt{models/\{tokenizer,lps,verifier,backbones\}/}, \texttt{losses/},
+\texttt{training/}, \texttt{evaluation/}, \texttt{baselines/},
+\texttt{agents/}, \texttt{experiments/}, \texttt{reports/},
+\texttt{checkpoints/}, and \texttt{tests/}.
+
+\subsection{Training Curriculum}
+Training proceeds in six stages: (0) deterministic geometric pretraining of
+the tokenizer on synthetic trajectories, establishing correct
+geometry/kinematics representations before language alignment; (1)
+task-oriented supervised alignment between physical tokens and an
+instruction-tuned LLM; (2) LPS training with physical-state supervision,
+backbone frozen or LoRA-tuned; (3) addition of consistency, invariance, and
+counterfactual objectives; (4) optional verifier training and one-pass
+self-correction; (5) held-out evaluation, stress tests, and baseline
+reproduction. The default freeze strategy trains only the tokenizer, LPS,
+and output adapters against a fully frozen backbone; LoRA at selected
+attention/MLP modules is compared only if performance saturates, and
+full-parameter fine-tuning is reserved as a diagnostic upper bound rather
+than a default, to preserve the efficiency argument.
+
+\subsection{Reference Algorithm}
+Algorithm~\ref{alg:physcot} gives the conceptual procedure guiding
+implementation: derive kinematics and local relations from the input
+trajectory, tokenize, determine a reasoning budget, iteratively refine the
+LPS conditioned on the query and LLM hidden states, generate an answer
+(and optionally a forecast trajectory), compute the composite loss
+(Eq.~\eqref{eq:total}), optimize only the trainable modules specified by
+the active experiment configuration, and run the deterministic verifier and
+evaluation suite.
+
+\begin{algorithm}[t]
+\caption{PhysCoT-3D Forward and Training Step}
+\label{alg:physcot}
+\begin{algorithmic}[1]
+\REQUIRE coordinates $P[1{:}T,1{:}N,3]$, timestamps $t$, instruction $q$
+\STATE Compute derivatives $V, A$ from $P$ (Eq.~\eqref{eq:kin})
+\STATE Compute local relations $R$ and topology identifiers $I$
+\STATE $Z_0 \leftarrow \textsc{KinematicTokenizer}(P, V, A, t, R, I)$
+\STATE Determine reasoning budget $r$ (Eq.~\eqref{eq:budget})
+\STATE Initialize LPS slots $Z_{\mathrm{phys}}$
+\FOR{$k = 1$ to $r$}
+  \STATE $Z_{\mathrm{phys}} \leftarrow \textsc{LPSRefine}(Z_0, Z_{\mathrm{phys}}, q, \text{LLM hidden states})$
+\ENDFOR
+\STATE Generate answer $y$ and optional trajectory $\hat{P}$
+\STATE Compute $\mathcal{L}_{\mathrm{task}}, \mathcal{L}_{\mathrm{geom}}, \mathcal{L}_{\mathrm{kin}}, \mathcal{L}_{\mathrm{reason}}, \mathcal{L}_{\mathrm{inv}}, \mathcal{L}_{\mathrm{verify}}$
+\STATE Optimize trainable modules per active experiment config
+\STATE Run deterministic verifier and evaluation suite
+\RETURN answer, optional trajectory, consistency score, experiment artifact
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Anticipated Failure Modes}
+Table~\ref{tab:failures} records anticipated failure modes and their
+planned recoveries, defined in advance so that negative outcomes are
+diagnosed against a pre-committed plan rather than rationalized after the
+fact.
+
+\begin{table}[t]
+\centering
+\caption{Anticipated Failure Modes and Recovery Strategies}
+\label{tab:failures}
+\small
+\begin{tabular}{p{0.28\linewidth}p{0.28\linewidth}p{0.32\linewidth}}
+\toprule
+\textbf{Failure Mode} & \textbf{Likely Cause} & \textbf{Recovery} \\
+\midrule
+LLM ignores coordinates & Weak interface / low supervision & More physical-state supervision; inspect attention/activation \\
+Geometry good, language poor & Weak task alignment & Extend alignment stage; inspect prompt format \\
+Language good, physics poor & Semantic memorization & More adversarial/counterfactual training \\
+LPS slot collapse & No diversity pressure & Orthogonality/decorrelation regularization; fewer slots \\
+Long-sequence failure & Context/token explosion & Temporal chunking + memory bank \\
+Rotation hurts performance & Frame memorization & SE(3) augmentation + invariant loss \\
+Noise breaks reasoning & Exact-coordinate overfitting & Noise augmentation; robust derivatives \\
+Verifier rejects correct answers & Evidence rule too strict & Calibrated tolerances; task-specific rules \\
+No gain over baselines & Module not useful & Remove module per ablation evidence \\
+Compute exceeds budget & Model/sequence too large & Reduce backbone, steps, precision, or context \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Execution Timeline}
+The plan targets a 20-week (approx.\ four-to-five-month) schedule with
+explicit go/no-go gates: weeks 1--2 lock the literature review and
+reproducible infrastructure (no implementation drift until the novelty
+matrix is approved); weeks 3--4 build the coordinate baseline, proceeding
+only if it learns above a simple heuristic; weeks 5--6 add kinematics and
+geometry, retaining only modules with measurable gains; weeks 7--9 build
+the LPS, which must beat direct projection on multi-step reasoning; weeks
+10--12 add hierarchical and adaptive reasoning, where the adaptive variant
+must improve the accuracy--compute trade-off; weeks 13--14 add the
+verifier and counterfactual training, which must reduce contradiction rate
+without large semantic loss; weeks 15--16 run strong-baseline comparisons
+under matched protocols; weeks 17--18 run robustness and generalization
+studies targeting a clear robustness advantage; weeks 19--20 freeze test
+results and assemble figures, tables, and manuscript with no further
+test-set tuning.
+
+\section{Success Criteria}
+Table~\ref{tab:success} states minimum-acceptable and strong-result
+thresholds per criterion; these are \emph{target} criteria for the
+subsequent empirical study and are not claimed as achieved. A strong paper
+claim additionally requires: a clean ordering of direct projection $<$
+physical scratchpad $<$ full PhysCoT-3D (or a clearly justified departure
+from that ordering); an ablation showing kinematic supervision adds value
+beyond geometric supervision alone; an SE(3) invariance experiment; a
+counterfactual sensitivity experiment; a verifier experiment showing a
+lower physically-unsupported-answer rate; a trainable-parameter/latency/
+memory efficiency table; and failure-case trajectory visualizations
+explaining where and why the model fails.
+
+\begin{table}[t]
+\centering
+\caption{Publication-Oriented Success Criteria (Targets, Not Results)}
+\label{tab:success}
+\small
+\begin{tabular}{p{0.24\linewidth}p{0.34\linewidth}p{0.3\linewidth}}
+\toprule
+\textbf{Criterion} & \textbf{Minimum Acceptable} & \textbf{Strong Result} \\
+\midrule
+Task performance & Competitive with strong baseline & Superior on $\geq$1 task family \\
+Physical consistency & No worse than baseline & Materially lower contradiction rate \\
+Robustness & Comparable under mild perturbation & Better retention under shift \\
+Efficiency & Lower trainable parameters & Better accuracy--compute Pareto frontier \\
+Ablations & $\geq$1 component helps & Each contribution has distinct effect \\
+Generalization & Works on held-out motions & Strong unseen-motion/frame performance \\
+Reproducibility & Single clean rerun & Multi-seed consistency, public configs \\
+Novelty & Differentiated from recent work & Mechanism + benchmark not subsumed by one prior method \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducibility and Research Integrity}
+The protocol records random seeds, hardware, software versions, package
+lockfile, model hash, dataset hash, and training configuration for every
+run; stores each result under an immutable experiment ID; preserves the
+original baseline code and checkpoint before every architectural
+modification; reports confidence intervals or standard deviations across
+at least three seeds for key results when compute permits; maintains a
+negative-results log so unsuccessful hypotheses remain part of the
+recorded research history rather than being silently dropped; and withholds
+release of personally identifiable human motion data unless dataset
+license and ethics review permit it.
+
+\section{Discussion: Positioning and Limitations}
+
+\subsection{Claims Explicitly Avoided}
+Given the state of the literature reviewed in Section~II, this work does not
+claim to be the first encoder-free 3D LMM (established by ENEL at ICLR 2026
+\cite{enel}), the first dynamic 3D LMM (established by dynamic 4D and
+point-cloud LMMs \cite{llava4d,pc4d}), the first trajectory LLM (established
+by AutoTraces and MolmoMotion \cite{autotraces,molmomotion}), or the first
+physics-aware multimodal model (established by MASS and related work
+\cite{mass}).
+
+\subsection{Defensible Claims}
+The defensible contributions are instead: a framework for continuous-coordinate
+physical reasoning in an encoder-free LLM using explicit latent physical
+states; a latent physical scratchpad separating geometry, kinematics, and
+temporal relations before semantic decoding; a joint training objective
+combining semantic, geometric, kinematic, invariance, and verification
+signals; an adaptive physical reasoning mechanism allocating latent compute
+by task difficulty; and a benchmark protocol jointly evaluating semantic
+performance, physical consistency, invariance, and counterfactual
+robustness.
+
+\subsection{Limitations of This Document}
+This paper is a research and implementation specification, not an
+empirical results paper: every quantitative figure herein is a target
+threshold or a design parameter, not a measured outcome, and every design
+decision (tokenizer form, slot count, loss weights, reasoning-depth budget,
+freeze strategy) is stated as a hypothesis pending the staged ablations of
+Section~\ref{sec:ablation}. The venue for eventual submission is
+deliberately left unselected until results exist, since the appropriate
+venue depends on the strength and generality of the evidence obtained
+rather than on the prestige of the framework's initial description.
+
+\section{Conclusion}
+We have specified PhysCoT-3D, a research framework that reformulates 3D
+language-model grounding as a question about LLM-internal physical
+reasoning rather than 3D-encoder architecture: given only continuous
+coordinate streams and no pretrained spatial backbone, can an LLM be
+trained to route through an explicit, supervised latent physical state
+--- geometry, kinematics, temporal relations --- before producing a semantic
+or trajectory-level output, while remaining invariant to harmless
+coordinate-frame transforms and adapting its computation to task
+difficulty? The proposal is deliberately staged as a falsifiable hypothesis
+tree with ten methodological branches, a matched-protocol comparison
+against eleven state-of-the-art 3D, dynamic, and motion-language systems,
+and an agentic implementation and evaluation protocol with explicit
+guardrails against unverified or overstated claims. Every architectural
+component is required to earn its place through a dedicated ablation, and
+the negative outcome --- that additional latent physical structure does not
+improve over simpler encoder-free baselines --- is treated as an equally
+publishable result. The next phase of this research program is execution
+of the staged experiment plan in Sections~\ref{sec:methods}--\ref{sec:agentic}
+and reporting of the resulting measured evidence.
+
+\begin{thebibliography}{00}
+
+\bibitem{3dllm} Y. Hong, H. Zhen, P. Chen, S. Zheng, Y. Du, Z. Chen, and C. Gan, ``3D-LLM: Injecting the 3D World into Large Language Models,'' \emph{arXiv:2307.12981}, 2023.
+
+\bibitem{pointllm} R. Xu, X. Wang, T. Wang, Y. Chen, J. Pang, and D. Lin, ``PointLLM: Empowering Large Language Models to Understand Point Clouds,'' in \emph{Proc. ECCV}, 2024.
+
+\bibitem{enel} Y. Tang, Z. Guo, Z. Wang, R. Zhang, Q. Chen, J. Liu, D. Qu, D. Wang, B. Zhao, and X. Li, ``Exploring the Potential of Encoder-free Architectures in 3D LMMs,'' in \emph{Proc. ICLR}, 2026.
+
+\bibitem{fase3d} G. Mei, W. Lin, L. Riz, Y. Wu, Y. Wang, and F. Poiesi, ``Efficient Encoder-Free Fourier-based 3D Large Multimodal Model,'' in \emph{Proc. CVPR}, 2026, pp. 23785--23794.
+
+\bibitem{llava4d} H. Zhou and G. H. Lee, ``LLaVA-4D: Embedding SpatioTemporal Prompt into LMMs for 4D Scene Understanding,'' in \emph{Proc. ICLR}, 2026.
+
+\bibitem{pc4d} X. Zhang, W. Yan, Y. Shi, X. Qiu, T. He, Y. Li, M. Li, H. Li, and H. Fan, ``4DPC2hat: Towards Dynamic Point Cloud Understanding with Failure-Aware Bootstrapping,'' \emph{arXiv:2602.03890}, 2026.
+
+\bibitem{motionllm} L.-H. Chen, S. Lu, A. Zeng, H. Zhang, B. Wang, R. Zhang, and L. Zhang, ``MotionLLM: Understanding Human Behaviors from Human Motions and Videos,'' \emph{arXiv:2405.20340}, 2024.
+
+\bibitem{mgmotionllm} B. Wu, J. Xie, K. Shen, Z. Kong, J. Ren, R. Bai, R. Qu, and L. Shen, ``MG-MotionLLM: A Unified Framework for Motion Comprehension and Generation across Multiple Granularities,'' in \emph{Proc. CVPR}, 2025, pp. 27849--27858.
+
+\bibitem{autotraces} T. Wang, Y. Lu, and R. Wang, ``AutoTraces: Autoregressive Trajectory Forecasting via Multimodal Large Language Models,'' in \emph{Proc. CVPR}, 2026, pp. 4054--4064.
+
+\bibitem{molmomotion} J. Zhang, C. Zheng, Y. Yang, M. Argus, R. Soraki, W. Han, T. Anderson, C.-L. Li, S. Liu, J. Duan, Z. Ren, J. Zhang, and R. Krishna, ``MolmoMotion: Forecasting Point Trajectories in 3D with Language Instruction,'' \emph{arXiv:2606.18558}, 2026.
+
+\bibitem{geomotiongpt} Z. Ye, B. Li, Y. Jin, S. Li, W. Wang, Y. Zhang, S. Gao, and X. Liu, ``GeoMotionGPT: Geometry-Aligned Motion Understanding with Large Language Models,'' \emph{arXiv:2601.07632}, 2026.
+
+\bibitem{mass} X. Wu, Z. Li, J. Jin, G. KV, V. Raj, N. Sinha, J. Chen, F. Du, and D. Manocha, ``MASS: Motion-Aware Spatial-temporal Grounding for Physics Reasoning and Comprehension in Vision-Language Models,'' in \emph{Proc. CVPR Findings}, 2026, pp. 9433--9443.
+
+\bibitem{sugar} Q. Ye, Y. Zhou, L. He, J. Zhang, X. Guo, M. Zhang, M. Tan, W. Xie, Y. Sun, T. Tan, X. Yuan, G. Khoriba, and Z. Yu, ``SUGAR: Learning Skeleton Representation with Visual-Motion Knowledge for Action Recognition,'' \emph{arXiv:2511.10091}, 2025.
+
+\end{thebibliography}
+
+\end{document}

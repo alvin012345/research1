@@ -1,0 +1,14 @@
+{
+  "method": "D",
+  "test_accuracy": 0.98,
+  "per_class_accuracy": {
+    "constant_velocity": 1.0,
+    "uniform_acceleration": 1.0,
+    "uniform_deceleration": 0.9800000190734863,
+    "circular": 0.9866666793823242,
+    "approach_retreat": 1.0,
+    "piecewise": 0.9133333563804626
+  },
+  "best_val_acc_at_checkpoint": 0.9777777777777777,
+  "checkpoint_epoch": 46
+}

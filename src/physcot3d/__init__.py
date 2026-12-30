@@ -6,3 +6,5 @@ CLASS_NAMES = [
     "approach_retreat",
     "piecewise",
 ]
+
+METHODS = ["NonLLM", "A", "A_matched", "B", "C", "D", "PhysCoT"]

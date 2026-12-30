@@ -1,71 +1,218 @@
-"""Held-out evaluation (spec Sec. 11.4 Stage 5): loads the best checkpoint for
-a method and reports test accuracy + per-class accuracy on a seed disjoint
-from train/val.
+"""Held-out evaluation for PhysCoT-3D v2 checkpoints across four test splits
+(clean, se3_rotated, noisy, dropout), measuring accuracy, macro-F1, SE(3)
+prediction agreement, inference latency (ms/sample), and peak GPU VRAM (MB).
+
+Outputs go exclusively to results/v2/eval_{method}_s{seed}.json.
 """
 import argparse
 import json
+import re
+import time
 from pathlib import Path
+from typing import Dict, List, Tuple
 
 import torch
 from torch.utils.data import DataLoader
 
-from physcot3d import CLASS_NAMES
+from physcot3d import CLASS_NAMES, METHODS
 from physcot3d.data import TrajectoryDataset
+from physcot3d.losses import compute_phys_supervision_loss
 from physcot3d.model import PhysCoTModel
 
 ROOT = Path(__file__).resolve().parents[2]
+CKPT_PATTERN = re.compile(r"^(?P<method>.+)_s(?P<seed>\d+)_best\.pt$")
 
 
-def main():
+def _macro_f1(preds: torch.Tensor, targets: torch.Tensor, num_classes: int) -> float:
+    f1s = []
+    for c in range(num_classes):
+        tp = ((preds == c) & (targets == c)).sum().item()
+        fp = ((preds == c) & (targets != c)).sum().item()
+        fn = ((preds != c) & (targets == c)).sum().item()
+        denom = 2 * tp + fp + fn
+        f1s.append((2 * tp / denom) if denom > 0 else 0.0)
+    return float(sum(f1s) / num_classes)
+
+
+def _eval_loader(
+    model: PhysCoTModel,
+    loader: DataLoader,
+    device: str,
+    measure_timing: bool = False,
+) -> Tuple[Dict, torch.Tensor]:
+    model.eval()
+    n_classes = len(CLASS_NAMES)
+    all_preds: List[torch.Tensor] = []
+    all_targets: List[torch.Tensor] = []
+    probe_losses: List[float] = []
+
+    if measure_timing:
+        with torch.no_grad():
+            for i, batch in enumerate(loader):
+                if i >= 3:
+                    break
+                model(batch[0].to(device), batch[1].to(device))
+        if device == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        t0 = time.perf_counter()
+
+    with torch.no_grad():
+        for batch in loader:
+            p, t, y, phys_targets = (
+                batch[0].to(device),
+                batch[1].to(device),
+                batch[2],
+                batch[3].to(device),
+            )
+            if model.probes is not None:
+                logits, aux = model(p, t, return_aux=True)
+                if aux["phys_pred"] is not None:
+                    probe_losses.append(compute_phys_supervision_loss(aux["phys_pred"], phys_targets).item())
+            else:
+                logits = model(p, t)
+            all_preds.append(logits.argmax(-1).cpu())
+            all_targets.append(y.cpu())
+
+    latency_ms = None
+    peak_vram_mb = None
+    if measure_timing:
+        if device == "cuda":
+            torch.cuda.synchronize(device)
+            peak_vram_mb = float(torch.cuda.max_memory_allocated(device) / (1024.0 ** 2))
+        else:
+            peak_vram_mb = 0.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        total_samples = sum(x.numel() for x in all_targets)
+        latency_ms = float(elapsed_ms / max(1, total_samples))
+
+    preds = torch.cat(all_preds)
+    targets = torch.cat(all_targets)
+    per_class = {}
+    for c, name in enumerate(CLASS_NAMES):
+        mask = targets == c
+        per_class[name] = float((preds[mask] == c).float().mean().item()) if mask.any() else 0.0
+
+    metrics = dict(
+        accuracy=float((preds == targets).float().mean().item()),
+        macro_f1=_macro_f1(preds, targets, n_classes),
+        per_class_accuracy=per_class,
+    )
+    if probe_losses:
+        metrics["probe_smooth_l1"] = float(sum(probe_losses) / len(probe_losses))
+    if latency_ms is not None:
+        metrics["latency_ms_per_sample"] = latency_ms
+        metrics["peak_vram_mb"] = peak_vram_mb
+    return metrics, preds
+
+
+def _discover_checkpoints(ckpt_dir: Path, method_filter: str, seed_filter: int | None) -> List[Path]:
+    paths = []
+    for p in sorted(ckpt_dir.glob("*_best.pt")):
+        m = CKPT_PATTERN.match(p.name)
+        if not m:
+            continue
+        method = m.group("method")
+        seed = int(m.group("seed"))
+        if method_filter != "all" and method != method_filter:
+            continue
+        if seed_filter is not None and seed != seed_filter:
+            continue
+        paths.append(p)
+    return paths
+
+
+def evaluate_checkpoint(
+    ckpt_path: Path,
+    splits: Dict[str, DataLoader],
+    device: str,
+    model_cache: Dict[str, PhysCoTModel],
+) -> Dict:
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    method = ckpt["method"]
+    seed = int(ckpt["seed"])
+
+    if method not in model_cache:
+        model_cache[method] = PhysCoTModel(num_classes=len(CLASS_NAMES), method=method).to(device)
+    model = model_cache[method]
+
+    model.tokenizer.load_state_dict(ckpt["tokenizer"])
+    if model.lps is not None and ckpt.get("lps") is not None:
+        model.lps.load_state_dict(ckpt["lps"])
+    if model.probes is not None and ckpt.get("probes") is not None:
+        model.probes.load_state_dict(ckpt["probes"])
+    model.classifier.load_state_dict(ckpt["classifier"])
+    model.eval()
+
+    n_trainable = sum(p.numel() for p in model.trainable_parameters())
+    n_total = sum(p.numel() for p in model.parameters())
+
+    split_results = {}
+    split_preds = {}
+    for split_name, loader in splits.items():
+        metrics, preds = _eval_loader(model, loader, device, measure_timing=(split_name == "clean"))
+        split_results[split_name] = metrics
+        split_preds[split_name] = preds
+
+    se3_agreement = float((split_preds["clean"] == split_preds["se3_rotated"]).float().mean().item())
+    clean_metrics = split_results["clean"]
+
+    return dict(
+        method=method,
+        seed=seed,
+        n_trainable_params=n_trainable,
+        n_total_params=n_total,
+        best_val_acc_at_checkpoint=float(ckpt["val_acc"]),
+        checkpoint_epoch=int(ckpt["epoch"]),
+        latency_ms_per_sample=clean_metrics["latency_ms_per_sample"],
+        peak_vram_mb=clean_metrics["peak_vram_mb"],
+        se3_pred_agreement=se3_agreement,
+        splits=split_results,
+    )
+
+
+def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--method", required=True, choices=["A", "B", "C", "D"])
+    ap.add_argument("--method", default="all", choices=METHODS + ["all"])
+    ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--test-per-class", type=int, default=150)
     ap.add_argument("--seq-len", type=int, default=32)
     ap.add_argument("--batch-size", type=int, default=64)
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    ckpt_path = ROOT / "checkpoints" / f"{args.method}_best.pt"
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    ckpt_dir = ROOT / "checkpoints" / "v2"
+    out_dir = ROOT / "results" / "v2"
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    model = PhysCoTModel(num_classes=len(CLASS_NAMES), method=args.method).to(device)
-    model.tokenizer.load_state_dict(ckpt["tokenizer"])
-    if model.lps is not None:
-        model.lps.load_state_dict(ckpt["lps"])
-    model.classifier.load_state_dict(ckpt["classifier"])
-    model.eval()
+    ckpts = _discover_checkpoints(ckpt_dir, args.method, args.seed)
+    if not ckpts:
+        raise FileNotFoundError(f"No matching checkpoints found in {ckpt_dir}")
 
-    test_ds = TrajectoryDataset(args.test_per_class, T=args.seq_len, seed=7)  # disjoint seed, spec Sec. 5.5
-    loader = DataLoader(test_ds, batch_size=args.batch_size)
+    split_datasets = {
+        "clean": TrajectoryDataset(args.test_per_class, T=args.seq_len, noise_std=0.01, seed=7),
+        "se3_rotated": TrajectoryDataset(args.test_per_class, T=args.seq_len, noise_std=0.01, se3_transform=True, seed=7),
+        "noisy": TrajectoryDataset(args.test_per_class, T=args.seq_len, noise_std=0.08, seed=7),
+        "dropout": TrajectoryDataset(args.test_per_class, T=args.seq_len, noise_std=0.01, dropout_rate=0.15, seed=7),
+    }
+    splits = {
+        name: DataLoader(ds, batch_size=args.batch_size)
+        for name, ds in split_datasets.items()
+    }
 
-    n_classes = len(CLASS_NAMES)
-    correct = torch.zeros(n_classes)
-    total = torch.zeros(n_classes)
-    overall_correct, overall_total = 0, 0
-    with torch.no_grad():
-        for p, t, y in loader:
-            p, t, y = p.to(device), t.to(device), y.to(device)
-            pred = model(p, t).argmax(-1).cpu()
-            y_cpu = y.cpu()
-            for c in range(n_classes):
-                mask = y_cpu == c
-                total[c] += mask.sum()
-                correct[c] += (pred[mask] == c).sum()
-            overall_correct += (pred == y_cpu).sum().item()
-            overall_total += y_cpu.numel()
-
-    per_class = {CLASS_NAMES[c]: (correct[c] / total[c]).item() for c in range(n_classes)}
-    result = dict(
-        method=args.method,
-        test_accuracy=overall_correct / overall_total,
-        per_class_accuracy=per_class,
-        best_val_acc_at_checkpoint=ckpt["val_acc"],
-        checkpoint_epoch=ckpt["epoch"],
-    )
-    (ROOT / "results").mkdir(parents=True, exist_ok=True)
-    with open(ROOT / "results" / f"eval_{args.method}.json", "w") as f:
-        json.dump(result, f, indent=2)
-    print(json.dumps(result, indent=2))
+    model_cache: Dict[str, PhysCoTModel] = {}
+    for ckpt_path in ckpts:
+        result = evaluate_checkpoint(ckpt_path, splits, device, model_cache)
+        out_path = out_dir / f"eval_{result['method']}_s{result['seed']}.json"
+        with open(out_path, "w") as f:
+            json.dump(result, f, indent=2)
+        s = result["splits"]
+        print(
+            f"[eval:{result['method']}:s{result['seed']}] "
+            f"clean={s['clean']['accuracy']:.3f} se3={s['se3_rotated']['accuracy']:.3f} "
+            f"noisy={s['noisy']['accuracy']:.3f} drop={s['dropout']['accuracy']:.3f} "
+            f"lat={result['latency_ms_per_sample']:.3f}ms/sample vram={result['peak_vram_mb']:.1f}MB"
+        )
 
 
 if __name__ == "__main__":

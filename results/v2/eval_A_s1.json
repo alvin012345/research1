@@ -1,0 +1,63 @@
+{
+  "method": "A",
+  "seed": 1,
+  "n_trainable_params": 104326,
+  "n_total_params": 124544134,
+  "best_val_acc_at_checkpoint": 0.8966666666666666,
+  "checkpoint_epoch": 36,
+  "latency_ms_per_sample": 2.418998648889909,
+  "peak_vram_mb": 1233.79638671875,
+  "se3_pred_agreement": 0.6255555748939514,
+  "splits": {
+    "clean": {
+      "accuracy": 0.8844444155693054,
+      "macro_f1": 0.8815914352381903,
+      "per_class_accuracy": {
+        "constant_velocity": 0.8666666746139526,
+        "uniform_acceleration": 0.9933333396911621,
+        "uniform_deceleration": 0.8533333539962769,
+        "circular": 0.95333331823349,
+        "approach_retreat": 0.9933333396911621,
+        "piecewise": 0.6466666460037231
+      },
+      "latency_ms_per_sample": 2.418998648889909,
+      "peak_vram_mb": 1233.79638671875
+    },
+    "se3_rotated": {
+      "accuracy": 0.6411111354827881,
+      "macro_f1": 0.6266694051139975,
+      "per_class_accuracy": {
+        "constant_velocity": 0.6399999856948853,
+        "uniform_acceleration": 0.8399999737739563,
+        "uniform_deceleration": 0.7400000095367432,
+        "circular": 0.20666666328907013,
+        "approach_retreat": 0.8266666531562805,
+        "piecewise": 0.5933333039283752
+      }
+    },
+    "noisy": {
+      "accuracy": 0.8744444251060486,
+      "macro_f1": 0.8728769624043097,
+      "per_class_accuracy": {
+        "constant_velocity": 0.8333333134651184,
+        "uniform_acceleration": 0.9933333396911621,
+        "uniform_deceleration": 0.8133333325386047,
+        "circular": 0.95333331823349,
+        "approach_retreat": 0.9733333587646484,
+        "piecewise": 0.6800000071525574
+      }
+    },
+    "dropout": {
+      "accuracy": 0.8766666650772095,
+      "macro_f1": 0.8739444001815282,
+      "per_class_accuracy": {
+        "constant_velocity": 0.846666693687439,
+        "uniform_acceleration": 0.9933333396911621,
+        "uniform_deceleration": 0.8266666531562805,
+        "circular": 0.95333331823349,
+        "approach_retreat": 0.9933333396911621,
+        "piecewise": 0.6466666460037231
+      }
+    }
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "method": "C",
+  "seed": 0,
+  "n_trainable_params": 105094,
+  "n_total_params": 124544902,
+  "best_val_acc_at_checkpoint": 0.9844444444444445,
+  "checkpoint_epoch": 20,
+  "latency_ms_per_sample": 2.1750904400000257,
+  "peak_vram_mb": 2185.5263671875,
+  "se3_pred_agreement": 0.9555555582046509,
+  "splits": {
+    "clean": {
+      "accuracy": 0.9866666793823242,
+      "macro_f1": 0.9866980631775744,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9933333396911621,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9800000190734863,
+        "circular": 0.9800000190734863,
+        "approach_retreat": 0.9933333396911621,
+        "piecewise": 0.9733333587646484
+      },
+      "latency_ms_per_sample": 2.1750904400000257,
+      "peak_vram_mb": 2185.5263671875
+    },
+    "se3_rotated": {
+      "accuracy": 0.9544444680213928,
+      "macro_f1": 0.9549148043046235,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9599999785423279,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9733333587646484,
+        "circular": 0.8733333349227905,
+        "approach_retreat": 0.9800000190734863,
+        "piecewise": 0.9399999976158142
+      }
+    },
+    "noisy": {
+      "accuracy": 0.1733333319425583,
+      "macro_f1": 0.06915853279778335,
+      "per_class_accuracy": {
+        "constant_velocity": 0.0,
+        "uniform_acceleration": 0.0,
+        "uniform_deceleration": 0.0,
+        "circular": 0.9399999976158142,
+        "approach_retreat": 0.0,
+        "piecewise": 0.10000000149011612
+      }
+    },
+    "dropout": {
+      "accuracy": 0.9555555582046509,
+      "macro_f1": 0.956071322133342,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9266666769981384,
+        "uniform_acceleration": 0.9933333396911621,
+        "uniform_deceleration": 0.9133333563804626,
+        "circular": 0.9466666579246521,
+        "approach_retreat": 0.9800000190734863,
+        "piecewise": 0.9733333587646484
+      }
+    }
+  }
+}

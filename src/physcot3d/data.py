@@ -2,8 +2,9 @@
 
 Provides six controlled motion primitives with randomized anchor positions
 (eliminating origin-distance shortcuts), deterministic 8-dim physical invariant
-targets, batched SO(3)+translation transforms, and paired evaluation splits
-covering clean, SE(3)-rotated, noisy, and frame-dropout regimes.
+targets, batched SO(3)+translation transforms (for both (B,T,3) and (B,T,J,3)),
+and paired evaluation splits covering clean, SE(3)-rotated, noisy, and
+frame-dropout regimes.
 """
 import numpy as np
 import torch
@@ -64,10 +65,6 @@ def _gen_circular(rng: np.random.Generator, T: int) -> np.ndarray:
 
 
 def _gen_approach_retreat(rng: np.random.Generator, T: int) -> np.ndarray:
-    # Randomize the closest-approach anchor point so trajectories do not always
-    # pass near the origin, and use abs(t) so the trajectory approaches the
-    # anchor and retreats back along an SE(3)-invariant turnaround rather than
-    # collapsing onto constant_velocity under translation invariance.
     center = rng.uniform(-2, 2, size=3)
     d1 = rng.normal(size=3)
     d1 /= np.linalg.norm(d1)
@@ -117,15 +114,13 @@ def compute_physics_targets(positions: np.ndarray) -> np.ndarray:
     v = np.diff(pos, axis=0)  # (T-1, 3)
     speeds = np.linalg.norm(v, axis=-1)
 
-    # GEOM (2): total path length, linearity ratio
     path_len = float(speeds.sum())
     net_disp = float(np.linalg.norm(pos[-1] - pos[0]))
     linearity = float(net_disp / (path_len + 1e-6))
 
-    # KIN (2): mean speed, signed tangential acceleration trend
     mean_speed = float(speeds.mean()) if len(speeds) > 0 else 0.0
     if len(v) >= 2:
-        a = np.diff(v, axis=0)  # (T-2, 3)
+        a = np.diff(v, axis=0)
         v_mid = 0.5 * (v[:-1] + v[1:])
         v_mid_norm = np.linalg.norm(v_mid, axis=-1, keepdims=True)
         u_v = v_mid / np.maximum(v_mid_norm, 1e-6)
@@ -133,7 +128,6 @@ def compute_physics_targets(positions: np.ndarray) -> np.ndarray:
     else:
         tang_acc = 0.0
 
-    # TEMP (2): late-vs-early speed ratio, max turning angle (1 - min cos sim)
     if len(speeds) >= 2:
         half = len(speeds) // 2
         early_speed = float(speeds[:half].mean())
@@ -148,7 +142,6 @@ def compute_physics_targets(positions: np.ndarray) -> np.ndarray:
         speed_ratio = 1.0
         max_turn = 0.0
 
-    # REL (2): net displacement norm, max distance from trajectory centroid
     centroid = pos.mean(axis=0, keepdims=True)
     max_centroid_dist = float(np.max(np.linalg.norm(pos - centroid, axis=-1)))
 
@@ -169,13 +162,16 @@ def compute_physics_targets(positions: np.ndarray) -> np.ndarray:
 
 def apply_random_se3(positions: torch.Tensor) -> torch.Tensor:
     """Apply random batch-wise proper rotations R in SO(3) (det=+1) and
-    translations b ~ U(-2, 2)^3 to (B, T, 3) or (T, 3) coordinates.
+    translations b ~ U(-2, 2)^3 to (T, 3), (B, T, 3), or (B, T, J, 3) inputs.
     """
-    squeeze = positions.ndim == 2
-    if squeeze:
-        positions = positions.unsqueeze(0)
-    b_size = positions.shape[0]
-    a = torch.randn(b_size, 3, 3, device=positions.device, dtype=positions.dtype)
+    orig_dtype = positions.dtype
+    pos = positions.float()
+    orig_ndim = pos.ndim
+    if orig_ndim == 2:
+        pos = pos.unsqueeze(0)
+
+    b_size = pos.shape[0]
+    a = torch.randn(b_size, 3, 3, device=pos.device, dtype=torch.float32)
     q, r = torch.linalg.qr(a)
     diag_sign = torch.sign(torch.diagonal(r, dim1=-2, dim2=-1))
     diag_sign = torch.where(diag_sign == 0, torch.ones_like(diag_sign), diag_sign)
@@ -184,9 +180,11 @@ def apply_random_se3(positions: torch.Tensor) -> torch.Tensor:
     flip = torch.where(det < 0, -torch.ones_like(det), torch.ones_like(det))
     q = torch.cat([q[:, :, :2], q[:, :, 2:3] * flip.view(-1, 1, 1)], dim=-1)
 
-    trans = torch.empty(b_size, 1, 3, device=positions.device, dtype=positions.dtype).uniform_(-2.0, 2.0)
-    out = torch.bmm(positions, q.transpose(1, 2)) + trans
-    return out.squeeze(0) if squeeze else out
+    trans = torch.empty(b_size, 1, 3, device=pos.device, dtype=torch.float32).uniform_(-2.0, 2.0)
+    flat = pos.reshape(b_size, -1, 3)
+    out = torch.bmm(flat, q.transpose(1, 2)) + trans
+    out = out.reshape_as(pos).to(orig_dtype)
+    return out.squeeze(0) if orig_ndim == 2 else out
 
 
 def _apply_dropout(rng: np.random.Generator, p: np.ndarray, dropout_rate: float) -> np.ndarray:

@@ -1,0 +1,63 @@
+{
+  "method": "C",
+  "seed": 1,
+  "n_trainable_params": 105094,
+  "n_total_params": 124544902,
+  "best_val_acc_at_checkpoint": 0.9855555555555555,
+  "checkpoint_epoch": 25,
+  "latency_ms_per_sample": 2.213148799999342,
+  "peak_vram_mb": 2185.5263671875,
+  "se3_pred_agreement": 0.9788888692855835,
+  "splits": {
+    "clean": {
+      "accuracy": 0.995555579662323,
+      "macro_f1": 0.9955627420388332,
+      "per_class_accuracy": {
+        "constant_velocity": 1.0,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9933333396911621,
+        "circular": 0.9933333396911621,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9866666793823242
+      },
+      "latency_ms_per_sample": 2.213148799999342,
+      "peak_vram_mb": 2185.5263671875
+    },
+    "se3_rotated": {
+      "accuracy": 0.9800000190734863,
+      "macro_f1": 0.9800107461220127,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9933333396911621,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9866666793823242,
+        "circular": 0.95333331823349,
+        "approach_retreat": 0.9800000190734863,
+        "piecewise": 0.9666666388511658
+      }
+    },
+    "noisy": {
+      "accuracy": 0.17555555701255798,
+      "macro_f1": 0.07561019766618937,
+      "per_class_accuracy": {
+        "constant_velocity": 0.0,
+        "uniform_acceleration": 0.0,
+        "uniform_deceleration": 0.0,
+        "circular": 0.14000000059604645,
+        "approach_retreat": 0.0,
+        "piecewise": 0.9133333563804626
+      }
+    },
+    "dropout": {
+      "accuracy": 0.9422222375869751,
+      "macro_f1": 0.9438887520626765,
+      "per_class_accuracy": {
+        "constant_velocity": 0.8933333158493042,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.846666693687439,
+        "circular": 0.9866666793823242,
+        "approach_retreat": 0.95333331823349,
+        "piecewise": 0.9733333587646484
+      }
+    }
+  }
+}

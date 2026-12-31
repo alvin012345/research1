@@ -1,0 +1,67 @@
+{
+  "method": "PhysCoT",
+  "seed": 0,
+  "n_trainable_params": 574734,
+  "n_total_params": 125014542,
+  "best_val_acc_at_checkpoint": 0.9933333333333333,
+  "checkpoint_epoch": 15,
+  "latency_ms_per_sample": 2.562980961111963,
+  "peak_vram_mb": 3211.3583984375,
+  "se3_pred_agreement": 0.9944444298744202,
+  "splits": {
+    "clean": {
+      "accuracy": 0.9911110997200012,
+      "macro_f1": 0.9910920229548627,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9933333396911621,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 1.0,
+        "circular": 0.9800000190734863,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9733333587646484
+      },
+      "probe_smooth_l1": 0.008848525180170933,
+      "latency_ms_per_sample": 2.562980961111963,
+      "peak_vram_mb": 3211.3583984375
+    },
+    "se3_rotated": {
+      "accuracy": 0.996666669845581,
+      "macro_f1": 0.9966628885983396,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9933333396911621,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 1.0,
+        "circular": 1.0,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9866666793823242
+      },
+      "probe_smooth_l1": 0.009381159488111735
+    },
+    "noisy": {
+      "accuracy": 0.1944444477558136,
+      "macro_f1": 0.10727671212448038,
+      "per_class_accuracy": {
+        "constant_velocity": 0.0,
+        "uniform_acceleration": 0.13333334028720856,
+        "uniform_deceleration": 0.0,
+        "circular": 0.07333333045244217,
+        "approach_retreat": 0.0,
+        "piecewise": 0.9599999785423279
+      },
+      "probe_smooth_l1": 0.219749120871226
+    },
+    "dropout": {
+      "accuracy": 0.8955555558204651,
+      "macro_f1": 0.9014949196739406,
+      "per_class_accuracy": {
+        "constant_velocity": 0.753333330154419,
+        "uniform_acceleration": 0.8666666746139526,
+        "uniform_deceleration": 0.9666666388511658,
+        "circular": 0.8799999952316284,
+        "approach_retreat": 0.9466666579246521,
+        "piecewise": 0.9599999785423279
+      },
+      "probe_smooth_l1": 0.018429342408974966
+    }
+  }
+}

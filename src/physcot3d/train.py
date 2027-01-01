@@ -1,7 +1,7 @@
-"""PhysCoT-3D v3 trainer: supports Synthetic-3D and 20-joint UTD-MHAD,
-FP16 mixed-precision (CUDA AMP), noise/dropout training augmentation for
-*_Robust and *_LoRA methods, CosineAnnealingLR, gradient clipping, early
-stopping, and LoRA state saving into checkpoints/v3/ and results/v3/.
+"""PhysCoT-3D trainer: supports Synthetic-3D and 20-joint UTD-MHAD,
+FP16 mixed-precision (CUDA AMP), noise/dropout/scale augmentation,
+AdamW + warmup + CosineAnnealingLR, auxiliary loss ramp, gradient clipping,
+early stopping, and LoRA state saving into checkpoints/{out_version}/ and results/{out_version}/.
 """
 import argparse
 import json
@@ -68,6 +68,20 @@ def _augment_robust_batch(p: torch.Tensor, dataset_name: str) -> torch.Tensor:
     return p_aug
 
 
+def _augment_canon_batch(p: torch.Tensor) -> torch.Tensor:
+    """UTD-MHAD *_Canon augmentation: scale jitter U(0.9, 1.1), Gaussian noise
+    sigma ~ U(0, 0.04), and random joint dropout p ~ U(0, 0.15).
+    """
+    b = p.shape[0]
+    scale = torch.empty(b, 1, 1, 1, device=p.device, dtype=p.dtype).uniform_(0.9, 1.1)
+    sigma = torch.empty(b, 1, 1, 1, device=p.device, dtype=p.dtype).uniform_(0.0, 0.04)
+    p_aug = p * scale + torch.randn_like(p) * sigma
+
+    p_drop = torch.empty(b, device=p.device).uniform_(0.0, 0.15)
+    mask = torch.rand(b, p_aug.shape[1], p_aug.shape[2], device=p.device) < p_drop.view(b, 1, 1)
+    return p_aug.masked_fill(mask.unsqueeze(-1), 0.0)
+
+
 def evaluate_split(model: PhysCoTModel, loader: DataLoader, device: str) -> float:
     was_training = model.training
     model.eval()
@@ -87,11 +101,16 @@ def main() -> None:
     ap.add_argument("--method", required=True, choices=METHODS)
     ap.add_argument("--dataset", default="synth", choices=["synth", "utd"])
     ap.add_argument("--utd-dir", type=str, default=None)
+    ap.add_argument("--out-version", type=str, default="v3")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--epochs", type=int, default=50)
     ap.add_argument("--minutes", type=float, default=20.0)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--weight-decay", type=float, default=1e-2)
+    ap.add_argument("--label-smoothing", type=float, default=None)
+    ap.add_argument("--aux-warmup-epochs", type=int, default=None)
+    ap.add_argument("--w-inv", type=float, default=None)
     ap.add_argument("--train-per-class", type=int, default=1000)
     ap.add_argument("--val-per-class", type=int, default=150)
     ap.add_argument("--seq-len", type=int, default=32)
@@ -101,6 +120,14 @@ def main() -> None:
     _seed_everything(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     use_amp = device == "cuda"
+
+    label_smoothing = (
+        args.label_smoothing if args.label_smoothing is not None else (0.05 if args.dataset == "utd" else 0.0)
+    )
+    aux_warmup_epochs = (
+        args.aux_warmup_epochs if args.aux_warmup_epochs is not None else (15 if args.dataset == "utd" else 0)
+    )
+    w_inv = args.w_inv if args.w_inv is not None else (0.15 if "_Canon" in args.method else 0.5)
 
     if args.dataset == "synth":
         num_classes = len(CLASS_NAMES)
@@ -124,21 +151,36 @@ def main() -> None:
     n_trainable = sum(p.numel() for p in trainable)
     n_total = sum(p.numel() for p in model.parameters())
     print(
-        f"[train:{args.dataset}:{args.method}:s{args.seed}] device={device} amp={use_amp} "
-        f"trainable={n_trainable:,} total={n_total:,}"
+        f"[train:{args.out_version}:{args.dataset}:{args.method}:s{args.seed}] device={device} "
+        f"amp={use_amp} trainable={n_trainable:,} total={n_total:,} "
+        f"ls={label_smoothing} wd={args.weight_decay} aux_warmup={aux_warmup_epochs} w_inv={w_inv}"
     )
 
-    opt = torch.optim.AdamW(trainable, lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs))
+    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay)
+    if args.dataset == "utd" and args.epochs > 5:
+        warmup_epochs = 5
+        warmup_sched = torch.optim.lr_scheduler.LinearLR(
+            opt, start_factor=0.1, end_factor=1.0, total_iters=warmup_epochs
+        )
+        cosine_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=max(1, args.epochs - warmup_epochs)
+        )
+        scheduler = torch.optim.lr_scheduler.SequentialLR(
+            opt, schedulers=[warmup_sched, cosine_sched], milestones=[warmup_epochs]
+        )
+    else:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs))
+
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    log_dir = ROOT / "results" / "v3" / args.dataset / "logs"
-    ckpt_dir = ROOT / "checkpoints" / "v3" / args.dataset
+    log_dir = ROOT / "results" / args.out_version / args.dataset / "logs"
+    ckpt_dir = ROOT / "checkpoints" / args.out_version / args.dataset
     log_dir.mkdir(parents=True, exist_ok=True)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = ckpt_dir / f"{args.method}_s{args.seed}_best.pt"
 
-    use_robust_aug = args.method.endswith("_Robust") or args.method.endswith("_LoRA")
+    is_canon = "_Canon" in args.method
+    use_robust_aug = args.method.endswith("_Robust") or (args.method.endswith("_LoRA") and not is_canon)
     use_physcot_loss = args.method.startswith("PhysCoT")
 
     history = []
@@ -150,6 +192,7 @@ def main() -> None:
 
     for epoch in range(args.epochs):
         model.train()
+        aux_scale = min(1.0, float(epoch) / float(aux_warmup_epochs)) if aux_warmup_epochs > 0 else 1.0
         running_loss, running_task, running_phys, running_orth, running_inv = 0.0, 0.0, 0.0, 0.0, 0.0
         running_correct, running_n = 0, 0
 
@@ -159,8 +202,11 @@ def main() -> None:
             y = y.to(device)
             phys_targets = phys_targets.to(device)
 
-            if use_robust_aug:
+            if is_canon and args.dataset == "utd":
+                p = _augment_canon_batch(p)
+            elif use_robust_aug:
                 p = _augment_robust_batch(p, args.dataset)
+
             p_rot = apply_random_se3(p) if use_physcot_loss else None
 
             opt.zero_grad()
@@ -168,14 +214,14 @@ def main() -> None:
                 if use_physcot_loss:
                     logits, aux = model(p, t, return_aux=True)
                     logits_rot, aux_rot = model(p_rot, t, return_aux=True)
-                    l_task = F.cross_entropy(logits, y)
+                    l_task = F.cross_entropy(logits, y, label_smoothing=label_smoothing)
                     l_phys = compute_phys_supervision_loss(aux["phys_pred"], phys_targets)
                     l_orth = compute_slot_orthogonality_loss(aux["post_lps"])
                     l_inv = compute_se3_consistency_loss(logits, logits_rot, aux["post_lps"], aux_rot["post_lps"])
-                    loss = l_task + 0.2 * l_phys + 0.1 * l_orth + 0.5 * l_inv
+                    loss = l_task + aux_scale * (0.2 * l_phys + 0.1 * l_orth + w_inv * l_inv)
                 else:
                     logits = model(p, t)
-                    l_task = F.cross_entropy(logits, y)
+                    l_task = F.cross_entropy(logits, y, label_smoothing=label_smoothing)
                     loss = l_task
 
             if use_amp:
@@ -216,14 +262,15 @@ def main() -> None:
         )
         if use_physcot_loss:
             entry.update(
+                aux_scale=aux_scale,
                 phys_loss=running_phys / running_n,
                 orth_loss=running_orth / running_n,
                 inv_loss=running_inv / running_n,
             )
         history.append(entry)
         print(
-            f"[train:{args.dataset}:{args.method}:s{args.seed}] epoch={epoch} loss={train_loss:.4f} "
-            f"train_acc={train_acc:.3f} val_acc={val_acc:.3f} elapsed={elapsed:.0f}s"
+            f"[train:{args.out_version}:{args.dataset}:{args.method}:s{args.seed}] "
+            f"epoch={epoch} loss={train_loss:.4f} train_acc={train_acc:.3f} val_acc={val_acc:.3f} elapsed={elapsed:.0f}s"
         )
 
         if val_acc > best_val:
@@ -233,6 +280,7 @@ def main() -> None:
             torch.save(
                 {
                     "dataset": args.dataset,
+                    "out_version": args.out_version,
                     "method": args.method,
                     "seed": args.seed,
                     "num_classes": num_classes,
@@ -253,15 +301,16 @@ def main() -> None:
             epochs_no_improve += 1
 
         if epochs_no_improve >= args.patience:
-            print(f"[train:{args.dataset}:{args.method}:s{args.seed}] early stop at epoch {epoch}")
+            print(f"[train:{args.out_version}:{args.dataset}:{args.method}:s{args.seed}] early stop at epoch {epoch}")
             break
 
         if time.time() > deadline:
-            print(f"[train:{args.dataset}:{args.method}:s{args.seed}] time budget {args.minutes}m reached")
+            print(f"[train:{args.out_version}:{args.dataset}:{args.method}:s{args.seed}] time budget {args.minutes}m reached")
             break
 
     meta = dict(
         dataset=args.dataset,
+        out_version=args.out_version,
         method=args.method,
         seed=args.seed,
         n_trainable_params=n_trainable,
@@ -274,7 +323,7 @@ def main() -> None:
     )
     with open(log_dir / f"train_{args.method}_s{args.seed}.json", "w") as f:
         json.dump(meta, f, indent=2)
-    print(f"[train:{args.dataset}:{args.method}:s{args.seed}] done, best_val_acc={best_val:.3f} (epoch {best_epoch})")
+    print(f"[train:{args.out_version}:{args.dataset}:{args.method}:s{args.seed}] done, best_val_acc={best_val:.3f} (epoch {best_epoch})")
 
 
 if __name__ == "__main__":

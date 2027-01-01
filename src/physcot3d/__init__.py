@@ -10,15 +10,20 @@ CLASS_NAMES = [
 METHODS = [
     "NonLLM",
     "NonLLM_Robust",
+    "NonLLM_Canon",
     "A",
     "A_matched",
     "B",
     "C",
     "C_Robust",
+    "C_Canon",
     "D",
+    "D_Canon",
     "PhysCoT",
     "PhysCoT_Robust",
     "PhysCoT_LoRA",
+    "PhysCoT_Canon",
+    "PhysCoT_Canon_LoRA",
 ]
 
 # Standard 20-joint Kinect v1 skeleton parent -> child edges (0-indexed; root = 3 hip center)

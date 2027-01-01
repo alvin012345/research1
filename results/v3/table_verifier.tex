@@ -1,0 +1,18 @@
+\begin{table*}[t]
+\centering
+\caption{Physical Consistency Verifier Contradiction Rate and Counterfactual Anomaly Detection}
+\label{tab:verifier_v3}
+\small
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{Clean Cont.} & \textbf{SE(3) Cont.} & \textbf{Noisy Cont.} & \textbf{Flag P/R (Noisy)} & \textbf{Ent. AUROC} & \textbf{Ver.+LPS AUROC} & \textbf{Ver.+LPS F1} \\
+\midrule
+NonLLM\_Robust & 0.1\% & 0.9\% & 7.5\% & 4/9\% & 0.656 & 0.906 & 0.892 \\
+A\_matched & 3.0\% & 12.7\% & 9.2\% & 39/21\% & 0.594 & 0.916 & 0.909 \\
+C\_Robust & 0.3\% & 3.3\% & 8.4\% & 13/13\% & 0.721 & 0.886 & 0.862 \\
+D & 0.2\% & 0.1\% & 8.0\% & 84/8\% & 0.688 & 0.855 & 0.819 \\
+PhysCoT\_Robust & 0.1\% & 0.1\% & 7.6\% & 5/12\% & 0.521 & 0.992 & 0.960 \\
+PhysCoT\_LoRA & 0.1\% & 0.1\% & 7.5\% & 2/3\% & 0.546 & 0.990 & 0.958 \\
+\bottomrule
+\end{tabular}
+\end{table*}

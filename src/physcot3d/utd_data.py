@@ -22,6 +22,14 @@ from physcot3d.data import _random_rotation
 UTD_CLASS_NAMES = [f"a{i}" for i in range(1, 28)]
 _STEM_RE = re.compile(r"^a(\d+)_s(\d+)_t(\d+)_skeleton$", re.IGNORECASE)
 
+# Kinect v1 20-joint torso indices (0-indexed from UTD-MHAD d_skel)
+HIP_CENTER_IDX = 3
+SHOULDER_CENTER_IDX = 1
+LEFT_SHOULDER_IDX = 4
+RIGHT_SHOULDER_IDX = 8
+LEFT_HIP_IDX = 12
+RIGHT_HIP_IDX = 16
+
 
 def _clean_and_resample_skeleton(raw: np.ndarray, target_T: int = 32) -> np.ndarray:
     """Normalize raw d_skel array into finite (target_T, 20, 3) float64 coords."""
@@ -110,7 +118,7 @@ def compute_skeleton_physics_targets(skel: np.ndarray) -> np.ndarray:
         max_turn = 0.0
 
     mean_net_disp = float(joint_net_disp.mean())
-    hip_pos = pos[:, 3:4, :]
+    hip_pos = pos[:, HIP_CENTER_IDX : HIP_CENTER_IDX + 1, :]
     max_hip_spread = float(np.max(np.linalg.norm(pos - hip_pos, axis=-1)))
 
     return np.array(
@@ -214,7 +222,7 @@ class UTDMHADDataset(Dataset):
                 continue
             skel = _clean_and_resample_skeleton(mat["d_skel"], target_T=T)
             # Center relative to hip-center joint (index 3) at t=0
-            skel = skel - skel[0:1, 3:4, :]
+            skel = skel - skel[0:1, HIP_CENTER_IDX : HIP_CENTER_IDX + 1, :]
             phys = compute_skeleton_physics_targets(skel)
 
             if noise_std > 0.0:

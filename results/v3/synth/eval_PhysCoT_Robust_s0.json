@@ -1,0 +1,67 @@
+{
+  "method": "PhysCoT_Robust",
+  "seed": 0,
+  "n_trainable_params": 574734,
+  "n_total_params": 125014542,
+  "best_val_acc_at_checkpoint": 0.9988888888888889,
+  "checkpoint_epoch": 26,
+  "latency_ms_per_sample": 2.1400104388885666,
+  "peak_vram_mb": 818.62353515625,
+  "se3_pred_agreement": 0.9977777600288391,
+  "splits": {
+    "clean": {
+      "accuracy": 0.9988889098167419,
+      "macro_f1": 0.9988888765430727,
+      "per_class_accuracy": {
+        "constant_velocity": 1.0,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 1.0,
+        "circular": 1.0,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9933333396911621
+      },
+      "probe_smooth_l1": 0.008067887711028258,
+      "latency_ms_per_sample": 2.1400104388885666,
+      "peak_vram_mb": 818.62353515625
+    },
+    "se3_rotated": {
+      "accuracy": 0.996666669845581,
+      "macro_f1": 0.9966629382301778,
+      "per_class_accuracy": {
+        "constant_velocity": 1.0,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 1.0,
+        "circular": 0.9933333396911621,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9866666793823242
+      },
+      "probe_smooth_l1": 0.008151234438021978
+    },
+    "noisy": {
+      "accuracy": 0.9844444394111633,
+      "macro_f1": 0.9844176882024174,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9800000190734863,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9933333396911621,
+        "circular": 0.9933333396911621,
+        "approach_retreat": 0.9933333396911621,
+        "piecewise": 0.9466666579246521
+      },
+      "probe_smooth_l1": 0.00948060384641091
+    },
+    "dropout": {
+      "accuracy": 0.996666669845581,
+      "macro_f1": 0.9966703457198908,
+      "per_class_accuracy": {
+        "constant_velocity": 0.9933333396911621,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.9933333396911621,
+        "circular": 1.0,
+        "approach_retreat": 1.0,
+        "piecewise": 0.9933333396911621
+      },
+      "probe_smooth_l1": 0.008358670305460692
+    }
+  }
+}

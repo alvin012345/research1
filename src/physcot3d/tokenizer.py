@@ -1,15 +1,22 @@
 """Kinematic Tokenizer (spec Sec. 3.3 / 4.1-4.3): maps single-point (B,T,3)
 or multi-joint skeleton (B,T,J,3) coordinates, finite-diff kinematics (with
 optional Gaussian temporal smoothing + arcsinh soft scaling), frame-invariant
-relations, and learned joint-ID embeddings into soft LLM tokens (B,T,H).
+relations, optional BodyFrameCanonicalizer, and joint-identity-preserving
+temporal convolution into soft LLM tokens (B,T,H).
 """
-import math
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from physcot3d import KINECT_V1_EDGES
+from physcot3d.utd_data import (
+    HIP_CENTER_IDX,
+    LEFT_HIP_IDX,
+    LEFT_SHOULDER_IDX,
+    RIGHT_HIP_IDX,
+    RIGHT_SHOULDER_IDX,
+    SHOULDER_CENTER_IDX,
+)
 
 
 def _finite_diff(x: torch.Tensor, times: torch.Tensor) -> torch.Tensor:
@@ -20,7 +27,7 @@ def _finite_diff(x: torch.Tensor, times: torch.Tensor) -> torch.Tensor:
     if T < 2:
         return torch.zeros_like(x)
 
-    extra_dims = (1,) * (x.ndim - 2)  # (1,) for 3D, (1, 1) for 4D
+    extra_dims = (1,) * (x.ndim - 2)
     dt_fwd = (times[:, 1] - times[:, 0]).clamp_min(1e-6).view(-1, *extra_dims)
     dx_0 = ((x[:, 1] - x[:, 0]) / dt_fwd).unsqueeze(1)
 
@@ -43,6 +50,17 @@ def _gaussian_kernel_1d(kernel_size: int = 5, sigma: float = 1.0) -> torch.Tenso
     return kernel.view(1, 1, kernel_size).expand(3, 1, kernel_size).contiguous()
 
 
+def _edge_bone_lengths(positions: torch.Tensor) -> torch.Tensor:
+    """Compute lengths along the 19 standard Kinect v1 edges: (B,T,J,3) -> (B,T,19)."""
+    b, T, J, _ = positions.shape
+    edges = [(p, c) for p, c in KINECT_V1_EDGES if p < J and c < J]
+    if not edges:
+        return torch.zeros(b, T, 0, device=positions.device, dtype=positions.dtype)
+    p_idx = torch.tensor([p for p, _ in edges], device=positions.device, dtype=torch.long)
+    c_idx = torch.tensor([c for _, c in edges], device=positions.device, dtype=torch.long)
+    return (positions[:, :, c_idx] - positions[:, :, p_idx]).norm(dim=-1)
+
+
 def _bone_lengths_per_joint(positions: torch.Tensor) -> torch.Tensor:
     """Compute incoming parent-child bone length ||P_{t,child} - P_{t,parent}||
     along the 19 Kinect v1 edges for (B, T, J, 3) -> (B, T, J, 1).
@@ -55,6 +73,58 @@ def _bone_lengths_per_joint(positions: torch.Tensor) -> torch.Tensor:
     return lengths
 
 
+class BodyFrameCanonicalizer(nn.Module):
+    """Parameter-free SE(3)-invariant and spine-length-normalized canonicalizer
+    for 20-joint Kinect v1 skeletons of shape (B, T, 20, 3).
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.ndim != 4 or x.shape[2] < 17:
+            raise ValueError(f"BodyFrameCanonicalizer expects (B, T, 20, 3), got {tuple(x.shape)}")
+
+        orig_dtype = x.dtype
+        xf = x.float()
+        b = xf.shape[0]
+
+        valid = xf.norm(dim=-1) > 1e-5  # (B, T, J)
+        valid_f = valid.unsqueeze(-1).float()
+        counts = valid_f.sum(dim=1).clamp_min(1.0)
+        joint_means = (xf * valid_f).sum(dim=1) / counts  # (B, J, 3)
+
+        m_hip = joint_means[:, HIP_CENTER_IDX]
+        m_sh_c = joint_means[:, SHOULDER_CENTER_IDX]
+        m_l_sh = joint_means[:, LEFT_SHOULDER_IDX]
+        m_r_sh = joint_means[:, RIGHT_SHOULDER_IDX]
+        m_l_hip = joint_means[:, LEFT_HIP_IDX]
+        m_r_hip = joint_means[:, RIGHT_HIP_IDX]
+
+        v_up = m_sh_c - m_hip
+        v_lat = (m_r_sh - m_l_sh) + (m_r_hip - m_l_hip)
+
+        up_norm = v_up.norm(dim=-1, keepdim=True)
+        e_y = v_up / up_norm.clamp_min(1e-6)
+
+        c_z = torch.linalg.cross(v_lat, e_y, dim=-1)
+        cz_norm = c_z.norm(dim=-1, keepdim=True)
+        e_z = c_z / cz_norm.clamp_min(1e-6)
+
+        c_x = torch.linalg.cross(e_y, e_z, dim=-1)
+        cx_norm = c_x.norm(dim=-1, keepdim=True)
+        e_x = c_x / cx_norm.clamp_min(1e-6)
+
+        r_body = torch.stack([e_x, e_y, e_z], dim=-1)  # (B, 3, 3) in SO(3)
+        bad = (up_norm.squeeze(-1) < 1e-4) | (cz_norm.squeeze(-1) < 1e-4) | (cx_norm.squeeze(-1) < 1e-4)
+        if bad.any():
+            eye = torch.eye(3, device=xf.device, dtype=torch.float32).unsqueeze(0).expand(b, 3, 3)
+            r_body = torch.where(bad.view(b, 1, 1), eye, r_body)
+
+        spine_len = up_norm.clamp(min=1e-3).view(b, 1, 1, 1)
+        centered = xf - m_hip.view(b, 1, 1, 3)
+        rotated = torch.einsum("btjc,bcd->btjd", centered, r_body)
+        canon = (rotated / spine_len) * valid_f
+        return canon.to(orig_dtype)
+
+
 class KinematicTokenizer(nn.Module):
     def __init__(
         self,
@@ -64,39 +134,69 @@ class KinematicTokenizer(nn.Module):
         mlp_width: int = 128,
         smooth_kinematics: bool = False,
         num_joints: int = 1,
+        canonicalize_body: bool = False,
+        preserve_joint_order: bool = False,
     ):
         super().__init__()
         self.use_kinematics = use_kinematics
         self.use_relations = use_relations
         self.smooth_kinematics = smooth_kinematics
         self.num_joints = num_joints
-
-        in_dim = 3 + 1  # position + time
-        if use_kinematics:
-            in_dim += 3 + 3  # velocity + acceleration
-        if use_relations:
-            in_dim += 3  # dist_start, dist_centroid, cos(v_t, v_{t-1})
-            if num_joints > 1:
-                in_dim += 1  # incoming Kinect v1 bone length
-        self.in_dim = in_dim
-        self.mlp_width = mlp_width
+        self.canonicalize_body = canonicalize_body
+        self.preserve_joint_order = preserve_joint_order
 
         if smooth_kinematics:
             self.register_buffer("gauss_kernel", _gaussian_kernel_1d(5, 1.0), persistent=False)
         else:
             self.gauss_kernel = None
 
-        self.net = nn.Sequential(
-            nn.Linear(in_dim, mlp_width),
-            nn.GELU(),
-            nn.Linear(mlp_width, hidden_dim),
-        )
-        if num_joints > 1:
-            self.joint_emb = nn.Embedding(num_joints, hidden_dim)
-            self.joint_attn = nn.Linear(hidden_dim, 1)
-        else:
+        self.canonicalizer = BodyFrameCanonicalizer() if (canonicalize_body and num_joints > 1) else None
+
+        if preserve_joint_order and num_joints > 1:
+            n_edges = sum(1 for p, c in KINECT_V1_EDGES if p < num_joints and c < num_joints)
+            preserve_dim = num_joints * 9 + n_edges  # 20*9 + 19 = 199
+            self.in_dim = preserve_dim
+            self.mlp_width = hidden_dim
+            self.preserve_proj = nn.Sequential(
+                nn.LayerNorm(preserve_dim),
+                nn.Linear(preserve_dim, hidden_dim),
+                nn.GELU(),
+            )
+            self.temporal_conv = nn.Sequential(
+                nn.Conv1d(hidden_dim, hidden_dim, kernel_size=3, padding=1, groups=hidden_dim),
+                nn.Conv1d(hidden_dim, hidden_dim, kernel_size=1),
+            )
+            self.preserve_out = nn.Sequential(
+                nn.LayerNorm(hidden_dim),
+                nn.Dropout(0.15),
+            )
+            self.net = None
             self.joint_emb = None
             self.joint_attn = None
+        else:
+            in_dim = 3 + 1  # position + time
+            if use_kinematics:
+                in_dim += 3 + 3  # velocity + acceleration
+            if use_relations:
+                in_dim += 3  # dist_start, dist_centroid, cos(v_t, v_{t-1})
+                if num_joints > 1:
+                    in_dim += 1  # incoming Kinect v1 bone length
+            self.in_dim = in_dim
+            self.mlp_width = mlp_width
+            self.net = nn.Sequential(
+                nn.Linear(in_dim, mlp_width),
+                nn.GELU(),
+                nn.Linear(mlp_width, hidden_dim),
+            )
+            if num_joints > 1:
+                self.joint_emb = nn.Embedding(num_joints, hidden_dim)
+                self.joint_attn = nn.Linear(hidden_dim, 1)
+            else:
+                self.joint_emb = None
+                self.joint_attn = None
+            self.preserve_proj = None
+            self.temporal_conv = None
+            self.preserve_out = None
 
     def _smooth_positions(self, positions: torch.Tensor) -> torch.Tensor:
         """Apply fixed depthwise 1D Gaussian smoothing (k=5, sigma=1.0, reflect)
@@ -127,13 +227,31 @@ class KinematicTokenizer(nn.Module):
     def forward(self, positions: torch.Tensor, times: torch.Tensor) -> torch.Tensor:
         """positions: (B, T, 3) or (B, T, J, 3), times: (B, T) -> (B, T, hidden_dim)."""
         is_4d = positions.ndim == 4
+        pos = self.canonicalizer(positions) if (is_4d and self.canonicalizer is not None) else positions
+
+        if is_4d and self.preserve_joint_order and self.preserve_proj is not None:
+            b, T, J, _ = pos.shape
+            pos_kin = self._smooth_positions(pos) if self.smooth_kinematics else pos
+            v = _finite_diff(pos_kin, times)
+            a = _finite_diff(v, times)
+            if self.smooth_kinematics:
+                v_feat, a_feat = torch.arcsinh(v), torch.arcsinh(a)
+            else:
+                v_feat, a_feat = v, a
+            pva = torch.cat([pos, v_feat, a_feat], dim=-1).reshape(b, T, J * 9)
+            bones = _edge_bone_lengths(pos)
+            x = torch.cat([pva, bones], dim=-1)
+            h = self.preserve_proj(x)
+            h = h + self.temporal_conv(h.transpose(1, 2)).transpose(1, 2)
+            return self.preserve_out(h)
+
         time_feat = times.unsqueeze(-1)
         if is_4d:
-            b, T, J, _ = positions.shape
+            b, T, J, _ = pos.shape
             time_feat = time_feat.unsqueeze(2).expand(b, T, J, 1)
 
-        feats = [positions, time_feat]
-        pos_kin = self._smooth_positions(positions) if self.smooth_kinematics else positions
+        feats = [pos, time_feat]
+        pos_kin = self._smooth_positions(pos) if self.smooth_kinematics else pos
         v = _finite_diff(pos_kin, times) if (self.use_kinematics or self.use_relations) else None
 
         if self.use_kinematics:
@@ -146,14 +264,14 @@ class KinematicTokenizer(nn.Module):
             feats += [v_feat, a_feat]
 
         if self.use_relations:
-            dist_start = (positions - positions[:, :1]).norm(dim=-1, keepdim=True)
-            centroid = positions.mean(dim=2 if is_4d else 1, keepdim=True)
-            dist_centroid = (positions - centroid).norm(dim=-1, keepdim=True)
+            dist_start = (pos - pos[:, :1]).norm(dim=-1, keepdim=True)
+            centroid = pos.mean(dim=2 if is_4d else 1, keepdim=True)
+            dist_centroid = (pos - centroid).norm(dim=-1, keepdim=True)
             v_prev = torch.cat([v[:, :1], v[:, :-1]], dim=1)
             cos_turn = F.cosine_similarity(v, v_prev, dim=-1, eps=1e-6).unsqueeze(-1)
             feats += [dist_start, dist_centroid, cos_turn]
             if is_4d:
-                feats.append(_bone_lengths_per_joint(positions))
+                feats.append(_bone_lengths_per_joint(pos))
 
         x = torch.cat(feats, dim=-1)
         h = self.net(x)

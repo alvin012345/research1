@@ -1,0 +1,63 @@
+{
+  "method": "A_matched",
+  "seed": 0,
+  "n_trainable_params": 575083,
+  "n_total_params": 125014891,
+  "best_val_acc_at_checkpoint": 0.8588888888888889,
+  "checkpoint_epoch": 34,
+  "latency_ms_per_sample": 1.6639721044440294,
+  "peak_vram_mb": 759.2236328125,
+  "se3_pred_agreement": 0.6200000047683716,
+  "splits": {
+    "clean": {
+      "accuracy": 0.8500000238418579,
+      "macro_f1": 0.8444752437691015,
+      "per_class_accuracy": {
+        "constant_velocity": 0.8333333134651184,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.846666693687439,
+        "circular": 0.9266666769981384,
+        "approach_retreat": 0.9599999785423279,
+        "piecewise": 0.5333333611488342
+      },
+      "latency_ms_per_sample": 1.6639721044440294,
+      "peak_vram_mb": 759.2236328125
+    },
+    "se3_rotated": {
+      "accuracy": 0.605555534362793,
+      "macro_f1": 0.595328901867162,
+      "per_class_accuracy": {
+        "constant_velocity": 0.5799999833106995,
+        "uniform_acceleration": 0.8133333325386047,
+        "uniform_deceleration": 0.7666666507720947,
+        "circular": 0.20000000298023224,
+        "approach_retreat": 0.753333330154419,
+        "piecewise": 0.5199999809265137
+      }
+    },
+    "noisy": {
+      "accuracy": 0.8399999737739563,
+      "macro_f1": 0.8363664985934598,
+      "per_class_accuracy": {
+        "constant_velocity": 0.7799999713897705,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.846666693687439,
+        "circular": 0.9266666769981384,
+        "approach_retreat": 0.9200000166893005,
+        "piecewise": 0.5666666626930237
+      }
+    },
+    "dropout": {
+      "accuracy": 0.8500000238418579,
+      "macro_f1": 0.8445331583746888,
+      "per_class_accuracy": {
+        "constant_velocity": 0.846666693687439,
+        "uniform_acceleration": 1.0,
+        "uniform_deceleration": 0.8399999737739563,
+        "circular": 0.9200000166893005,
+        "approach_retreat": 0.9599999785423279,
+        "piecewise": 0.5333333611488342
+      }
+    }
+  }
+}

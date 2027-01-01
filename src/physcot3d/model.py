@@ -19,17 +19,22 @@ from physcot3d.lps import LatentPhysicalScratchpad, SlotPhysicsProbes
 from physcot3d.tokenizer import KinematicTokenizer
 
 _METHOD_CONFIG = {
-    "NonLLM":         dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=False, smooth=False, use_lora=False),
-    "NonLLM_Robust":  dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=False, smooth=True,  use_lora=False),
-    "A":              dict(use_kinematics=False, use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False),
-    "A_matched":      dict(use_kinematics=False, use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False),
-    "B":              dict(use_kinematics=False, use_relations=True,  use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False),
-    "C":              dict(use_kinematics=True,  use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False),
-    "C_Robust":       dict(use_kinematics=True,  use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=True,  use_lora=False),
-    "D":              dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=True,  smooth=False, use_lora=False),
-    "PhysCoT":        dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=False, use_lora=False),
-    "PhysCoT_Robust": dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=False),
-    "PhysCoT_LoRA":   dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=True),
+    "NonLLM":              dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=False, smooth=False, use_lora=False, canon=False, preserve=False),
+    "NonLLM_Robust":       dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=False, smooth=True,  use_lora=False, canon=False, preserve=False),
+    "NonLLM_Canon":        dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=False, smooth=True,  use_lora=False, canon=True,  preserve=True),
+    "A":                   dict(use_kinematics=False, use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "A_matched":           dict(use_kinematics=False, use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "B":                   dict(use_kinematics=False, use_relations=True,  use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "C":                   dict(use_kinematics=True,  use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "C_Robust":            dict(use_kinematics=True,  use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=True,  use_lora=False, canon=False, preserve=False),
+    "C_Canon":             dict(use_kinematics=True,  use_relations=False, use_lps=False, use_probes=False, use_backbone=True,  smooth=True,  use_lora=False, canon=True,  preserve=True),
+    "D":                   dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "D_Canon":             dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=False, use_backbone=True,  smooth=True,  use_lora=False, canon=True,  preserve=True),
+    "PhysCoT":             dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=False, use_lora=False, canon=False, preserve=False),
+    "PhysCoT_Robust":      dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=False, canon=False, preserve=False),
+    "PhysCoT_LoRA":        dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=True,  canon=False, preserve=False),
+    "PhysCoT_Canon":       dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=False, canon=True,  preserve=True),
+    "PhysCoT_Canon_LoRA":  dict(use_kinematics=True,  use_relations=True,  use_lps=True,  use_probes=True,  use_backbone=True,  smooth=True,  use_lora=True,  canon=True,  preserve=True),
 }
 assert set(_METHOD_CONFIG) == set(METHODS)
 
@@ -151,6 +156,8 @@ class PhysCoTModel(nn.Module):
             mlp_width=mlp_width,
             smooth_kinematics=cfg["smooth"],
             num_joints=num_joints,
+            canonicalize_body=cfg["canon"],
+            preserve_joint_order=cfg["preserve"],
         )
         self.lps = (
             LatentPhysicalScratchpad(

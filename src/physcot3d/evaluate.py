@@ -194,6 +194,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="synth", choices=["synth", "utd"])
     ap.add_argument("--utd-dir", type=str, default=None)
+    ap.add_argument("--out-version", type=str, default="v3")
     ap.add_argument("--method", default="all", choices=METHODS + ["all"])
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--test-per-class", type=int, default=150)
@@ -202,8 +203,8 @@ def main() -> None:
     args = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    ckpt_dir = ROOT / "checkpoints" / "v3" / args.dataset
-    out_dir = ROOT / "results" / "v3" / args.dataset
+    ckpt_dir = ROOT / "checkpoints" / args.out_version / args.dataset
+    out_dir = ROOT / "results" / args.out_version / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ckpts = _discover_checkpoints(ckpt_dir, args.method, args.seed)
